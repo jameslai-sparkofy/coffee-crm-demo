@@ -2,13 +2,15 @@
 
 09:30 看成果，09:40–10:10 部署，10:10–10:25 接上 MCP。12:30–13:30 午休，16:30 結束。
 
+[直接下載課堂版 ZIP](https://github.com/jameslai-sparkofy/coffee-crm-demo/archive/refs/heads/codex/coffee-class.zip)。若已解壓縮，開啟有 package.json 的那一層，略過 git clone。
+
 ## 1. 在這台電腦開始
 
 在 Claude 桌機版選 Code（</>），按 Ctrl+N。輸入框下方的執行環境選 **本機**，旁邊選「開啟資料夾」。請用空白工作資料夾。若顯示雲端、SSH 或另一台電腦名稱，請先切回本機。準備 Git、Node.js 24 LTS、Claude Code 和自己的 Cloudflare 帳號。
 
 把這段交給本機 Claude Code，執行前看過指令。
 
-> 檢查 git --version、node -v、npm -v。確認是 Node 24。從 https://github.com/jameslai-sparkofy/coffee-crm-demo.git 複製到新子目錄，進入 coffee-crm-demo 執行 npm ci、npm run db:local、npm run dev:noai。回報本機網址，先不要部署或存取其他專案。
+> 檢查 git --version、node -v、npm -v。確認是 Node 24。在空白資料夾執行 git clone -b codex/coffee-class https://github.com/jameslai-sparkofy/coffee-crm-demo.git . （結尾的點代表目前資料夾），再執行 npm ci、npm run db:local、npm run dev:noai。回報本機網址，先不要部署或存取其他專案。
 
 開啟終端機實際顯示的網址，通常是 http://127.0.0.1:8787 。建立練習管理者，查看訂單。全新庫自動新增 390 筆，合計 50 位顧客、16 款飲品、150 張訂單、144 筆點數及 45 筆跟進。已有使用者或額外紀錄的舊庫不自動匯入。保持伺服器運作，另開同專案終端機。
 
