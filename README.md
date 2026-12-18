@@ -37,8 +37,9 @@
 2. Claude 桌機版：設定 → 連接器 → 新增自訂連接器，網址填 `https://你的網址/mcp`，在 Request headers 加 `Authorization: Bearer ck_...`（細節見 [docs/classroom.md](docs/classroom.md)）。Claude Code 則照畫面上的指令貼進終端機，例如：
    `claude mcp add --transport http coffee-crm https://你的網址/mcp --header "Authorization: Bearer ck_..."`
 3. 對 Claude 說：「先看這個 CRM 有哪些物件，再幫我開一張王小明的外送訂單」。
-   一般工具：`describe_schema`、`list_records`、`get_record`、`search_knowledge`、`create_record`、`update_record`（沒有刪除）。
-   **管理者金鑰另外能改架構**：`create_object`、`add_field`、`add_rule`、`set_object_permission`、`describe_access`（跟後台同一組函式、同一個管理者檢查，並留稽核紀錄；非管理者呼叫一律被拒絕）。完整課堂流程見 [docs/classroom.md](docs/classroom.md)。
+   一鍵設定：建立金鑰後按「複製提示詞」，貼給 Claude Code，它會自己加進 MCP 並驗證。
+   一般工具：`describe_schema`、`list_records`、`get_record`、`search_knowledge`、`create_record`、`update_record`、`delete_record`（要帶 `confirm=true`，Claude 會先問你；一樣受刪除權限與「有資料指向它就不能刪」的限制）。
+   **管理者金鑰另外能改架構**：`create_object`、`add_field`、`add_rule`、`set_object_permission`、`set_field_group_permission`、`create_role`、`create_department`、`create_user`、`update_user`、`list_users`、`describe_access`（跟後台同一組函式、同一個管理者檢查，並留稽核紀錄；非管理者呼叫一律被拒絕）。完整課堂流程見 [docs/classroom.md](docs/classroom.md)。
 
 ## 本機執行（不需要 Cloudflare 帳號）
 

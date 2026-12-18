@@ -930,6 +930,12 @@ async function userAction(m) {
 async function renderMcp() {
   const d = await api('me/keys');
   const cfg = (key) => JSON.stringify({ mcpServers: { 'coffee-crm': { type: 'http', url: d.endpoint, headers: { Authorization: `Bearer ${key}` } } } }, null, 2);
+  const prompt = (key) => `請幫我把 coffee-crm 這個 MCP 加進 Claude Code：
+1. 在終端機執行：${`claude mcp add --transport http coffee-crm ${d.endpoint} --header "Authorization: Bearer ${key}"`}
+2. 執行 claude mcp list，確認 coffee-crm 顯示已連線；沒有的話，告訴我原因與怎麼修。
+3. 提醒我要開新的工作階段，新的工作階段才會載入這個 MCP。
+4. 開了新工作階段後，先用 describe_schema 列出所有物件，再用 search_knowledge（kind=Skill）讀「需求拆物件 SOP」，然後告訴我你學到了什麼。
+金鑰等於密碼：不要貼到公開的地方，也不要寫進專案檔案。`;
   const cli = (key) => `claude mcp add --transport http coffee-crm ${d.endpoint} --header "Authorization: Bearer ${key}"`;
   $('#main').innerHTML = `<div class="bar"><h2>MCP 設定</h2></div>
     <p>讓 Claude 等 AI 工具用<strong>你的身分</strong>讀寫這個 CRM。它看到的欄位、能改的欄位、會被擋的規則，跟你在網頁上完全一樣。</p>
@@ -944,14 +950,21 @@ async function renderMcp() {
     ${d.keys.map((k) => `<tr><td>${esc(k.label)}</td><td><code>${esc(k.prefix)}…</code></td><td class="muted">${esc(k.created_at)}</td><td class="muted">${esc(k.last_used_at || '還沒用過')}</td>
       <td>${k.revoked ? '<span class="tag off">已撤銷</span>' : '使用中'}</td><td>${k.revoked ? '' : `<button class="btn ghost" data-rv="${k.id}">撤銷</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">還沒有金鑰</td></tr>'}
     </table>
-    <p class="muted">AI 可用的工具：describe_schema（看有哪些物件與規則）、list_records、get_record、create_record、update_record。沒有刪除；刪除只能由店長在網頁上做。</p>`;
+    <p class="muted">AI 可用的工具：describe_schema、list_records、get_record、search_knowledge、create_record、update_record、delete_record（要先經你確認）。管理者金鑰另外能建物件、欄位、規則、角色、部門、使用者並設定權限。</p>`;
   $('#k-new').onclick = async () => {
     try {
       const r = await api('me/keys', 'POST', { label: $('#k-label').value });
       $('#k-once').innerHTML = `<div class="keyonce"><b>金鑰已建立，只會顯示這一次，請現在複製：</b>
         <div class="codebox" id="k-val">${esc(r.key)}</div>
+        <div><b>最快：複製這段提示詞，貼給 Claude Code（桌機版的 Code 分頁或終端機），它會幫你把 MCP 加進去並驗證</b></div>
+        <div class="codebox" id="k-prompt" style="white-space:pre-wrap">${esc(prompt(r.key))}</div>
+        <div><button class="btn" id="k-copy">複製提示詞</button> <span id="k-copied" class="muted"></span></div>
         <div><b>Claude Code（終端機）</b></div><div class="codebox">${esc(cli(r.key))}</div>
         <div><b>其他支援 MCP 的工具（設定檔）</b></div><div class="codebox">${esc(cfg(r.key))}</div></div>`;
+      $('#k-copy').onclick = async () => {
+        try { await navigator.clipboard.writeText(prompt(r.key)); $('#k-copied').textContent = '已複製，貼給 Claude Code 就好'; }
+        catch { const rg = document.createRange(); rg.selectNodeContents($('#k-prompt')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg); $('#k-copied').textContent = '瀏覽器不讓程式複製，已幫你選取，請按 Ctrl+C'; }
+      };
       const list = await api('me/keys'); d.keys = list.keys;
     } catch (e) { $('#k-once').innerHTML = `<div class="errors">${errList(e).map((x) => `<div>${esc(x)}</div>`).join('')}</div>`; }
   };

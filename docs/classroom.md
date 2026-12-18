@@ -24,7 +24,11 @@
 ## 4. 把 MCP 設定放進 Claude（桌機版）
 **必須先完成第 1 步的線上部署**：桌機版的自訂連接器要連得到公開網址，`127.0.0.1` 的本機網址連不上。
 
-在 Claude 桌機版：
+**最快（推薦）：一段提示詞搞定。** 建立金鑰後，畫面上有一個「複製提示詞」按鈕（內容已經帶好你的網址與金鑰）。把它貼給 **Claude 桌機版的 Code 分頁**（或終端機裡的 Claude Code），Claude 會自己執行 `claude mcp add`、用 `claude mcp list` 驗證，並提醒你開新工作階段。開了新工作階段後，它會先讀 Skill 再列出所有物件。
+
+> 一般聊天分頁的 Claude 不能自己替你新增連接器；要用聊天分頁，就照下面手動新增。
+
+手動新增（Claude 桌機版聊天分頁）：
 1. **設定 → 連接器（Connectors）→ 新增自訂連接器（Add custom connector）**。
 2. 名稱填 `coffee-crm`，網址填 `https://你的網址/mcp`。
 3. 展開進階設定，找到 **Request headers（請求標頭）**，新增一個標頭：名稱 `Authorization`，值 `Bearer ck_你的金鑰`（Bearer 後面有一個空格）。不要填 OAuth 的欄位。
@@ -42,9 +46,9 @@
 1. 到網頁的 **知識文章 → 練習情境**，抽一題（或由講師指定），把整題貼給 Claude。
 2. 提醒 Claude 照 SOP：「先用 search_knowledge（kind=Skill）讀『需求拆物件 SOP』，再用 describe_schema 看現況，**先給我設計**，我同意再建。」
 3. 看它的設計：至少 3 個新物件？有沒有重用現有物件？連結還是子表有沒有說理由？權限有沒有想到？
-4. 你同意後，請它用 `create_object`、`add_field`、`add_rule`、`set_object_permission` 真的建出來（這些只有管理者金鑰能用，並會留在後台的稽核紀錄）。
-5. 到網頁重新整理，新物件已經在導覽列。新增一筆示範資料，試試規則有沒有擋住錯誤。
-6. 換一個角色（店員、外送員）登入，確認他**只看得到你允許的**。
+4. 你同意後，請它真的建出來：`create_object`、`add_field`、`add_rule`、`set_object_permission` 建物件與權限；`create_role`、`create_department`、`create_user`、`update_user`、`set_field_group_permission` 建人與給權限；`create_record` 新增資料，`delete_record` 刪資料（Claude 會先問你確認）。這些改架構與管人的工具只有管理者金鑰能用，並會留在後台的稽核紀錄。
+5. 到網頁重新整理，新物件已經在導覽列。請 Claude 新增一筆示範資料，試試規則有沒有擋住錯誤；再請它刪掉一筆（會先要你確認）。
+6. 請 Claude 新增一位使用者並給角色，例如「新增督導小李，手機 09xx，放到營運部」，然後用他的手機＋後六碼登入，確認他**只看得到你允許的**。
 
 **交件**：新增的物件清單、每個連結或子表的理由、規則、權限、三個驗收情境（正常、例外、權限不足）。
 

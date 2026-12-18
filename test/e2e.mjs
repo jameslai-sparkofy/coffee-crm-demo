@@ -277,5 +277,39 @@ const da = J((await tool(akey, 'describe_access', {})).out);
 check('MCP：describe_access 列出角色與可用值', da.角色?.length >= 3 && da.欄位類型?.includes('table') && da.物件權限?.some((p) => p.物件 === 'branch'));
 check('MCP 改架構有留稽核紀錄', (await as(ADMIN, () => get('/api/access/audit')))[1].some((a) => a.action === 'mcp.create_object' && /branch/.test(a.detail)));
 
+
+// ================= MCP：刪除資料、建使用者與給權限 =================
+const mkb = await mcp(akey, 'tools/call', { name: 'create_record', arguments: { object: 'branch', data: { name: '待刪分店', status: '籌備中' } } });
+const delId = J(mkb[1].result.content[0].text).id;
+check('MCP：刪除前沒帶 confirm 會被擋（要先問使用者）', (await tool(akey, 'delete_record', { object: 'branch', id: delId, confirm: false })).err);
+check('MCP：外送員沒有刪除權限，刪不掉（即使帶 confirm）', (await tool(rkey, 'delete_record', { object: 'branch', id: delId, confirm: true })).err);
+check('MCP：管理者確認後可刪除', !(await tool(akey, 'delete_record', { object: 'branch', id: delId, confirm: true })).err);
+check('MCP：刪掉的資料真的不見了', (await tool(akey, 'get_record', { object: 'branch', id: delId })).err);
+const cust1 = (await tool(akey, 'list_records', { object: 'customer', limit: 1 }));
+check('MCP：還有別的資料指向它就不能刪（顧客有訂單）', (await tool(akey, 'delete_record', { object: 'customer', id: 1, confirm: true })).err);
+check('MCP：刪除有留稽核紀錄', (await as(ADMIN, () => get('/api/access/audit')))[1].some((a) => a.action === 'mcp.delete_record'));
+
+check('MCP：非管理者不能建使用者、角色、部門', (await tool(rkey, 'create_user', { name: 'x', phone: '0955000001', role: 'clerk' })).err && (await tool(rkey, 'create_role', { name: 'zz', label: 'ZZ' })).err && (await tool(rkey, 'create_department', { name: 'zz', label: 'ZZ' })).err);
+check('MCP：建立角色「督導」', !(await tool(akey, 'create_role', { name: 'supervisor', label: '督導', description: '巡店用' })).err);
+check('MCP：新角色預設沒有任何權限（預設拒絕）', J((await tool(akey, 'describe_access', {})).out).物件權限.filter((p) => p.角色 === 'supervisor').length === 0);
+check('MCP：建立部門並指定預設角色', !(await tool(akey, 'create_department', { name: 'ops', label: '營運部', default_role: 'supervisor' })).err);
+check('MCP：給督導「分店」唯讀、「顧客」唯讀', !(await tool(akey, 'set_object_permission', { role: 'supervisor', object: 'branch', can_read: true, scope: 'all' })).err && !(await tool(akey, 'set_object_permission', { role: 'supervisor', object: 'customer', can_read: true, scope: 'all' })).err);
+check('MCP：建立使用者（只給部門，角色沿用部門預設）', !(await tool(akey, 'create_user', { name: '督導小李', phone: '0955111222', department: 'ops' })).err);
+const us = J((await tool(akey, 'list_users', {})).out).使用者;
+const lee = us.find((u) => u.phone === '0955111222');
+check('MCP：list_users 顯示有效角色來自部門預設', lee && lee.effective_role === 'supervisor' && lee.source !== '', JSON.stringify(lee).slice(0, 160));
+check('MCP：重複的手機被擋', (await tool(akey, 'create_user', { name: '重複', phone: '0955111222', department: 'ops' })).err);
+check('MCP：新使用者能用手機＋後六碼登入，只看得到被授權的物件', await (async () => {
+  const L = await loginAs('0955111222', '111222');
+  const sch = await as(L, () => get('/api/meta'));
+  const names = sch[1].objects.map((o) => o.name).sort().join();
+  return names === 'branch,customer';
+})());
+check('MCP：用手機改個人角色（個人角色蓋過部門）', !(await tool(akey, 'update_user', { phone: '0955111222', role: 'clerk' })).err && J((await tool(akey, 'list_users', {})).out).使用者.find((u) => u.phone === '0955111222').effective_role === 'clerk');
+check('MCP：清掉個人角色又回到部門預設', !(await tool(akey, 'update_user', { phone: '0955111222', role: '' })).err && J((await tool(akey, 'list_users', {})).out).使用者.find((u) => u.phone === '0955111222').effective_role === 'supervisor');
+check('MCP：設定欄位組權限（督導可讀敏感組）', !(await tool(akey, 'set_field_group_permission', { role: 'supervisor', perm_group: 1, can_read: true, can_write: false })).err);
+check('MCP：停用使用者後不能登入', !(await tool(akey, 'update_user', { phone: '0955111222', disabled: true })).err && (await call('POST', '/api/auth/login', { phone: '0955111222', password: '111222' }))[0] !== 200);
+check('MCP：不能把最後一位管理者降權', (await tool(akey, 'update_user', { phone: '0911111111', role: 'clerk' })).err);
+
 console.log(fails ? `\n${fails} 項失敗` : '\n全部通過');
 process.exit(fails ? 1 : 0);

@@ -393,12 +393,32 @@ async function mcpTool(env, meta, who, name, args) {
     add_field: (a) => adminFields(env, who.phone, who, ['fields'], 'POST', a),
     add_rule: (a) => adminRules(env, who.phone, who, ['rules'], 'POST', a),
     set_object_permission: (a) => access(env, meta, who, ['access', 'object_perms'], 'PUT', a),
+    set_field_group_permission: (a) => access(env, meta, who, ['access', 'role_perms'], 'PUT', a),
+    create_role: (a) => access(env, meta, who, ['access', 'roles'], 'POST', a),
+    create_department: (a) => access(env, meta, who, ['access', 'departments'], 'POST', a),
+    list_users: () => adminUsers(env, meta, who, ['users'], 'GET', {}),
+    create_user: (a) => adminUsers(env, meta, who, ['users'], 'POST', a),
+    update_user: async (a) => {
+      requireAdmin(who);
+      const u = a.id ? { id: Number(a.id) } : await env.DB.prepare('SELECT id FROM users WHERE phone = ?').bind(normPhone(a.phone || '')).first();
+      if (!u) throw new HttpError(404, '找不到這個使用者（請給 id 或手機）');
+      const { id: _i, phone: _p, ...rest } = a;
+      return adminUsers(env, meta, who, ['users', String(u.id)], 'PUT', rest);
+    },
   };
   if (schemaTools[name]) {
     requireAdmin(who);
     const res = await schemaTools[name](args || {});
     await audit(env, who.phone, `mcp.${name}`, args || {});
-    return { 完成: true, 動作: name, ...(await res.json()) };
+    const out = await res.json();
+    return Array.isArray(out) ? { 動作: name, 使用者: out } : { 完成: true, 動作: name, ...out };
+  }
+  if (name === 'delete_record') {
+    check(args.object);
+    if (args.confirm !== true) throw new HttpError(422, '刪除前要確認', ['刪除無法復原：請先向使用者確認是哪一筆，再帶 confirm: true 重新呼叫。']);
+    await deleteFor(env, meta, who, args.object, Number(args.id));
+    await audit(env, who.phone, 'mcp.delete_record', { object: args.object, id: Number(args.id) });
+    return { 完成: true, 已刪除: `${args.object} #${args.id}` };
   }
   if (name === 'describe_access') {
     requireAdmin(who);
