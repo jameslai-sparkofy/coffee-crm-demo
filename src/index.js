@@ -1,5 +1,5 @@
 import {
-  FIELD_TYPES, RULE_KINDS, SCOPES, SCOPE_LABEL, applyRules, canGroup, canObject, fieldsOf, findReferences, isAdminRole, objectPerm, readableFields, rowInScope, stripRecord, writableFields,
+  FIELD_TYPES, RULE_KINDS, SCOPES, SCOPE_LABEL, applyRules, canGroup, canObject, fieldsOf, findReferences, isAdminRole, objectPerm, readableFields, rowAllowed, stripRecord, writableFields,
 } from './engine.js';
 import { checkPassword, hashPassword, lastSix, normPhone, randomHex, sha256Hex, validPhone, verifyPassword } from './auth.js';
 import { handleRpc } from './mcp.js';
@@ -38,7 +38,18 @@ async function loadMeta(env) {
   const adminRoles = roles.filter((r) => r.is_admin).map((r) => r.name);
   const perms = rawPerms.filter((p) => !adminRoles.includes(p.role));
   for (const r of adminRoles) for (let g = 0; g <= 5; g++) perms.push({ role: r, perm_group: g, can_read: 1, can_write: 1 });
+  // 知識庫政策：資料夾樹（誰的上層是誰）與生效中的政策。每次請求重讀，所以後台一改立刻生效。
+  const kb = { parents: {}, policies: [] };
+  if (objects.some((o) => o.name === 'kb_policy')) {
+    for (const r of await all(env, "SELECT id, data FROM records WHERE object = 'kb_folder'")) kb.parents[r.id] = parse(r.data, {}).parent || 0;
+    for (const r of await all(env, "SELECT id, data FROM records WHERE object = 'kb_policy'")) {
+      const d = parse(r.data, {});
+      if (d.status !== '生效') continue;
+      kb.policies.push({ id: r.id, target_type: d.target_type, folder: d.folder, article: d.article, mode: d.mode || '追加', subjects: d.subjects || [] });
+    }
+  }
   return {
+    kb,
     objects,
     fields: fields.map((f) => ({ ...f, options: parse(f.options, f.type === 'table' ? [] : []) })),
     rules: rules.map((r) => ({ ...r, config: parse(r.config, {}) })),
@@ -103,11 +114,11 @@ const publicWho = (who) => ({
 function visibleRows(meta, who, object, rows) {
   const perm = objectPerm(meta, who.role, object);
   if (!perm.read) return null;
-  return rows.filter((r) => r.object === object && rowInScope(perm.scope, r.created_by, who));
+  return rows.filter((r) => r.object === object && rowAllowed(meta, who, perm, r));
 }
 const canSee = (meta, who) => (row) => {
   const perm = objectPerm(meta, who.role, row.object);
-  return perm.read && rowInScope(perm.scope, row.created_by, who);
+  return perm.read && rowAllowed(meta, who, perm, row);
 };
 
 const SESSION_DAYS = 14;
@@ -430,14 +441,15 @@ async function listFor(env, meta, who, object, action = 'list') {
   if (!canObject(meta, who.role, object, 'read')) await deny(env, who, `${action} ${object}`, '你沒有讀取這個物件的權限');
   const perm = objectPerm(meta, who.role, object);
   return (await all(env, 'SELECT * FROM records WHERE object = ? ORDER BY id DESC', object)).map(toRow)
-    .filter((r) => rowInScope(perm.scope, r.created_by, who));
+    .filter((r) => rowAllowed(meta, who, perm, r));
 }
 
 async function getFor(env, meta, who, object, id) {
   // 先查物件層級，再找資料：沒有權限的人，連「這筆存不存在」都問不出來
   if (!canObject(meta, who.role, object, 'read')) await deny(env, who, `read ${object} #${id}`, '你沒有權限看這筆資料');
   const row = await one(env, object, id);
-  if (!rowInScope(objectPerm(meta, who.role, object).scope, row.created_by, who)) await deny(env, who, `read ${object} #${id}`, '你沒有權限看這筆資料');
+  if (!rowAllowed(meta, who, objectPerm(meta, who.role, object), row)) await deny(env, who, `read ${object} #${id}`, '你沒有權限看這筆資料');
+  if (object === 'kb_article') await audit(env, who.phone, 'kb.read', { id, title: row.data.title }); // 讀取紀錄（照 AICE 的 Knowledge Read Log）
   return row;
 }
 
@@ -445,7 +457,7 @@ async function deleteFor(env, meta, who, object, id) {
   const perm = objectPerm(meta, who.role, object);
   if (!perm.delete) await deny(env, who, `delete ${object} #${id}`, '你沒有刪除這筆資料的權限');
   const row = await one(env, object, id);
-  if (!rowInScope(perm.scope, row.created_by, who)) await deny(env, who, `delete ${object} #${id}`, '你沒有刪除這筆資料的權限');
+  if (!rowAllowed(meta, who, perm, row, 'write')) await deny(env, who, `delete ${object} #${id}`, '你沒有刪除這筆資料的權限');
   const rows = await loadRows(env);
   const refs = findReferences(meta, object, id, rows);
   if (refs.length) {
@@ -454,14 +466,23 @@ async function deleteFor(env, meta, who, object, id) {
   await env.DB.prepare('DELETE FROM records WHERE id = ?').bind(id).run();
 }
 
+// 新增／搬移時，要檢查權限的「落點」：文章看它的資料夾，資料夾看它的上層
+function kbTarget(object, data) {
+  return object === 'kb_folder' ? { object: 'kb_folder', id: Number(data.parent) || 0 } : { object: 'kb_article', data: { folder: data.folder } };
+}
+
 async function writeFor(env, meta, who, object, id, body) {
   const perm = objectPerm(meta, who.role, object);
   if (!id) {
     if (!perm.create) await deny(env, who, `create ${object}`, '你沒有新增這個物件的權限');
+    // 知識庫：要在「有編輯權限的資料夾」底下才能新增（新增資料夾看上層）
+    if (perm.scope === 'policy' && !rowAllowed(meta, who, perm, kbTarget(object, body), 'write')) await deny(env, who, `create ${object}`, '你沒有在這個資料夾新增的權限');
   } else {
     if (!perm.write) await deny(env, who, `update ${object} #${id}`, '你沒有修改這筆資料的權限');
     const row = await one(env, object, id);
-    if (!rowInScope(perm.scope, row.created_by, who)) await deny(env, who, `update ${object} #${id}`, '你沒有修改這筆資料的權限');
+    if (!rowAllowed(meta, who, perm, row, 'write')) await deny(env, who, `update ${object} #${id}`, '你沒有修改這筆資料的權限');
+    // 搬到別的資料夾：目的地也要有編輯權限
+    if (perm.scope === 'policy' && (body.folder !== undefined || body.parent !== undefined) && !rowAllowed(meta, who, perm, kbTarget(object, { ...row.data, ...body }), 'write')) await deny(env, who, `move ${object} #${id}`, '你沒有在目的資料夾編輯的權限');
   }
   return saveRecord(env, meta, who.role, who.phone, object, id, body);
 }
@@ -911,6 +932,7 @@ async function access(env, meta, who, parts, method, body) {
     if (!meta.objects.some((o) => o.name === object)) throw new HttpError(404, '找不到這個物件');
     const scope = body.scope || 'self';
     if (!SCOPES.includes(scope)) throw new HttpError(422, '資料範圍不正確', ['資料範圍不正確']);
+    if (scope === 'policy' && !['kb_folder', 'kb_article'].includes(object)) throw new HttpError(422, '「依知識庫政策」只能用在知識資料夾與知識文章', ['「依知識庫政策」只能用在知識資料夾與知識文章']);
     const read = body.can_read ? 1 : 0;
     const create = body.can_create ? 1 : 0;
     const write = body.can_write ? 1 : 0;
@@ -953,7 +975,7 @@ async function access(env, meta, who, parts, method, body) {
       objects: meta.objects.map((o) => {
         const p = objectPerm(meta, target.role, o.name);
         const total = rows.filter((r) => r.object === o.name).length;
-        const visible = p.read ? rows.filter((r) => r.object === o.name && rowInScope(p.scope, r.created_by, target)).length : 0;
+        const visible = p.read ? rows.filter((r) => r.object === o.name && rowAllowed(meta, target, p, r)).length : 0;
         return {
           name: o.name, label: o.label, ...p, scope_label: SCOPE_LABEL[p.scope], total, visible,
           read_fields: p.read ? readableFields(meta, o.name, target.role).map((f) => f.label) : [],

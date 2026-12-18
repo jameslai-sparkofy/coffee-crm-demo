@@ -165,3 +165,41 @@ test('資料範圍：自己、自己＋下屬、同部門、全部', () => {
   assert.equal(rowInScope('department', '0922', who), false);
   assert.equal(rowInScope('self', '', who), false, '沒有建立人的資料（例如示範資料），非全部範圍看不到');
 });
+
+import { kbLevel, rowAllowed } from '../src/engine.js';
+const kbMeta = (policies, parents = {}) => ({ kb: { parents, policies } });
+const person = { phone: '0911', role: 'clerk', department: 'store' };
+const art = (folder, id) => ({ object: 'kb_article', id, data: { folder } });
+test('知識庫政策：預設拒絕、允許、檢視／編輯取較高', () => {
+  assert.equal(kbLevel(kbMeta([]), person, art(1, 9)), 'none');
+  const m = kbMeta([{ target_type: '資料夾', folder: 1, mode: '追加', subjects: [{ subject_type: '角色', subject_id: 'clerk', level: '檢視', effect: '允許' }, { subject_type: '部門', subject_id: 'store', level: '編輯', effect: '允許' }] }]);
+  assert.equal(kbLevel(m, person, art(1, 9)), 'editor');
+  assert.equal(kbLevel(m, { ...person, department: 'x' }, art(1, 9)), 'viewer');
+});
+test('知識庫政策：子資料夾繼承上層；取代會丟掉上層；追加會疊上去', () => {
+  const parents = { 2: 1, 3: 2 };
+  const top = { target_type: '資料夾', folder: 1, mode: '追加', subjects: [{ subject_type: '所有人', level: '檢視', effect: '允許' }] };
+  assert.equal(kbLevel(kbMeta([top], parents), person, art(3, 9)), 'viewer', '孫資料夾沿用最上層');
+  const replace = { target_type: '資料夾', folder: 2, mode: '取代', subjects: [{ subject_type: '角色', subject_id: 'boss', level: '編輯', effect: '允許' }] };
+  assert.equal(kbLevel(kbMeta([top, replace], parents), person, art(3, 9)), 'none', '取代後上層的「所有人」不算了');
+  const extend = { target_type: '資料夾', folder: 2, mode: '追加', subjects: [{ subject_type: '個人', subject_id: '0911', level: '編輯', effect: '允許' }] };
+  assert.equal(kbLevel(kbMeta([top, extend], parents), person, art(3, 9)), 'editor', '追加＝上層檢視＋自己編輯');
+  const inherit = { target_type: '資料夾', folder: 2, mode: '繼承', subjects: [{ subject_type: '個人', subject_id: '0911', level: '編輯', effect: '允許' }] };
+  assert.equal(kbLevel(kbMeta([top, inherit], parents), person, art(3, 9)), 'viewer', '繼承＝自己的設定不算，沿用上層');
+});
+test('知識庫政策：拒絕優先；單篇例外；到期不算；循環上層不會卡死', () => {
+  const allow = { target_type: '資料夾', folder: 1, mode: '追加', subjects: [{ subject_type: '所有人', level: '編輯', effect: '允許' }] };
+  const deny = { target_type: '文章', article: 9, mode: '追加', subjects: [{ subject_type: '角色', subject_id: 'clerk', level: '檢視', effect: '拒絕' }] };
+  assert.equal(kbLevel(kbMeta([allow, deny]), person, art(1, 9)), 'none');
+  assert.equal(kbLevel(kbMeta([allow, deny]), person, art(1, 10)), 'editor', '例外只影響那一篇');
+  const old = { target_type: '資料夾', folder: 1, mode: '追加', subjects: [{ subject_type: '所有人', level: '編輯', effect: '允許', expires: '2000-01-01' }] };
+  assert.equal(kbLevel(kbMeta([old]), person, art(1, 9)), 'none', '過期的對象不算');
+  assert.equal(kbLevel(kbMeta([allow], { 1: 2, 2: 1 }), person, art(1, 9)), 'editor', '上層互相指向也不會無限迴圈');
+});
+test('rowAllowed：policy 範圍只對知識庫物件有效，改／刪要編輯權', () => {
+  const m = kbMeta([{ target_type: '資料夾', folder: 1, mode: '追加', subjects: [{ subject_type: '所有人', level: '檢視', effect: '允許' }] }]);
+  const perm = { scope: 'policy' };
+  assert.equal(rowAllowed(m, person, perm, art(1, 9), 'read'), true);
+  assert.equal(rowAllowed(m, person, perm, art(1, 9), 'write'), false);
+  assert.equal(rowAllowed(m, person, perm, { object: 'customer', id: 1, data: {} }, 'read'), false);
+});

@@ -19,8 +19,8 @@ export function canGroup(perms, role, group, mode) {
 // ---------- 物件權限與資料範圍 ----------
 // 原則（對照元心）：預設拒絕；資料範圍只會「縮小」能看的列，不會多給操作權限；
 // 管理者角色不受資料範圍限制（UI 會明講，不做看起來能設、其實沒用的開關）。
-export const SCOPES = ['all', 'self', 'self_and_subordinates', 'department'];
-export const SCOPE_LABEL = { all: '全部資料', self: '只有自己建立的', self_and_subordinates: '自己＋下屬', department: '同部門的人建立的' };
+export const SCOPES = ['all', 'self', 'self_and_subordinates', 'department', 'policy'];
+export const SCOPE_LABEL = { all: '全部資料', self: '只有自己建立的', self_and_subordinates: '自己＋下屬', department: '同部門的人建立的', policy: '依知識庫政策（資料夾繼承）' };
 
 export function isAdminRole(meta, role) {
   return !!(meta.roles || []).find((r) => r.name === role && r.is_admin);
@@ -43,6 +43,64 @@ export function rowInScope(scope, createdBy, who) {
   if (scope === 'self_and_subordinates') return who.subordinates.has(createdBy);
   if (scope === 'department') return who.departmentMembers.has(createdBy);
   return false;
+}
+
+
+// ---------- 知識庫政策（照 AICE 的 Knowledge Access Policy）----------
+// 政策掛在「資料夾」或「單篇文章」上，沿資料夾樹由根往下疊：
+//   繼承＝自己不設，沿用上層　追加＝在上層的基礎上再加　取代＝丟掉上層、只用自己的
+// 同一個人命中「拒絕」就是沒權限（拒絕優先）；沒有任何政策命中＝沒權限（預設拒絕）。
+export const KB_LEVEL = { none: 0, viewer: 1, editor: 2 };
+const LEVEL_NAME = { 檢視: 'viewer', 編輯: 'editor' };
+
+function subjectMatches(sub, who) {
+  const id = String(sub.subject_id || '').trim();
+  switch (sub.subject_type) {
+    case '所有人': return true;
+    case '角色': return id === who.role;
+    case '部門': return id === who.department;
+    case '個人': return id === who.phone;
+    default: return false;
+  }
+}
+
+// row：{ object: 'kb_folder', id } 或 { object: 'kb_article', data: { folder } }；回傳 'none' | 'viewer' | 'editor'
+export function kbLevel(meta, who, row, today = new Date().toISOString().slice(0, 10)) {
+  const kb = meta.kb || { parents: {}, policies: [] };
+  let folder = row.object === 'kb_folder' ? Number(row.id) : Number(row.data && row.data.folder);
+  const chain = [];
+  const seen = new Set();
+  while (folder && !seen.has(folder) && chain.length < 12) { // 防循環
+    seen.add(folder); chain.unshift(folder); folder = Number(kb.parents[folder]) || 0;
+  }
+  const layers = chain.map((f) => kb.policies.filter((p) => p.target_type === '資料夾' && Number(p.folder) === f));
+  if (row.object === 'kb_article' && row.id) layers.push(kb.policies.filter((p) => p.target_type === '文章' && Number(p.article) === Number(row.id)));
+  let subjects = [];
+  for (const layer of layers) {
+    for (const pol of layer) {
+      if (pol.mode === '繼承') continue;
+      if (pol.mode === '取代') subjects = [];
+      subjects = subjects.concat(pol.subjects || []);
+    }
+  }
+  let level = 0;
+  for (const sub of subjects) {
+    if (sub.expires && String(sub.expires) < today) continue;
+    if (!subjectMatches(sub, who)) continue;
+    if (sub.effect === '拒絕') return 'none';
+    level = Math.max(level, KB_LEVEL[LEVEL_NAME[sub.level] || 'viewer']);
+  }
+  return level >= 2 ? 'editor' : level >= 1 ? 'viewer' : 'none';
+}
+
+// 看得到、改得動這一列嗎？資料範圍的唯一入口（網頁、EMP、MCP、AI 都走這裡）
+export function rowAllowed(meta, who, perm, row, action = 'read') {
+  if (perm.scope === 'policy') {
+    if (row.object !== 'kb_folder' && row.object !== 'kb_article') return false; // 政策只對知識庫物件有意義
+    const lv = kbLevel(meta, who, row);
+    return action === 'read' ? lv !== 'none' : lv === 'editor';
+  }
+  return rowInScope(perm.scope, row.created_by, who);
 }
 
 export function fieldsOf(meta, object) {

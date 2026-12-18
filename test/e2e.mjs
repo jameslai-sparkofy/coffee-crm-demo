@@ -101,7 +101,7 @@ const r1 = users.find((u) => u.phone === '0933000001');
 check('沿用部門預設角色：有效角色是外送員，來源寫明', r1.effective_label === '外送員' && /部門/.test(r1.source), JSON.stringify(r1));
 const RIDER1 = await loginAs('0933000001', '000001');
 const RIDER2 = await loginAs('0933000002', '000002');
-await as(ADMIN, () => call('POST', '/api/users', { name: '新店員', phone: '0944000001', role: 'clerk' }));
+await as(ADMIN, () => call('POST', '/api/users', { name: '新店員', phone: '0944000001', role: 'clerk', department: 'store' }));
 const CLERK = await loginAs('0944000001', '000001');  // 前面的店員帳號已被登入鎖定測試鎖住，換一位
 
 // 沒有任何角色 ＝ 什麼都不能做（預設拒絕）
@@ -189,20 +189,57 @@ check('店員仍然不能刪除（設定檔給的）', (await as(CLERK, () => ca
 check('沒有權限的人問不存在的編號，也只得到「沒權限」，不洩漏存不存在', (await as(RIDER1, () => call('DELETE', '/api/records/showcase/99999')))[0] === 403 && (await as(RIDER1, () => get('/api/records/showcase/99999')))[0] === 403);
 
 
-// ================= 知識庫（KB）=================
-const kbRider = (await as(RIDER1, () => get('/api/records/kb_article')))[1];
-check('KB：外送員看得到文章，但敏感組的「內部備註」被拿掉', kbRider.length === 4 && kbRider.every((a) => !('internal_note' in a)), JSON.stringify(kbRider[0]).slice(0, 160));
-const kbAdmin = (await as(ADMIN, () => get('/api/records/kb_article')))[1];
-check('KB：管理者看得到內部備註', kbAdmin.some((a) => a.internal_note));
-check('KB：外送員不能新增文章', (await as(RIDER1, () => call('POST', '/api/records/kb_article', { title: 'x', folder: 1, status: '草稿', body: 'x' })))[0] === 403);
-check('KB：同資料夾標題不能重複（規則）', (await as(CLERK, () => call('POST', '/api/records/kb_article', { title: '開店流程', folder: kbAdmin.find((a) => a.title === '開店流程').folder, status: '草稿', body: 'x' })))[0] === 422);
+// ================= 知識庫（KB）：資料夾樹＋政策物件 =================
+const names = (rows, k) => rows.map((r) => r[k]).sort().join('、');
+const kbAdminArts = (await as(ADMIN, () => get('/api/records/kb_article')))[1];
+check('KB：管理者看得到全部 5 篇與內部備註', kbAdminArts.length === 5 && kbAdminArts.some((a) => a.internal_note));
+const polAdmin = (await as(ADMIN, () => get('/api/records/kb_policy')))[1];
+check('KB：政策是物件，有子表「對象」，共 5 條', polAdmin.length === 5 && polAdmin.every((p) => Array.isArray(p.subjects) && p.subjects.length), JSON.stringify(polAdmin[0]).slice(0, 200));
+check('KB：政策只有管理者能看（外送員、店員都被擋）', (await as(RIDER1, () => get('/api/records/kb_policy')))[0] === 403 && (await as(CLERK, () => get('/api/records/kb_policy')))[0] === 403);
+
+const riderArts = (await as(RIDER1, () => get('/api/records/kb_article')))[1];
+check('KB：外送員依政策只看得到 2 篇（開店流程、外送範圍；草稿被單篇拒絕、客訴與大客戶沒開給他）', names(riderArts, 'title') === '外送範圍與時間、開店流程', names(riderArts, 'title'));
+check('KB：敏感欄位「內部備註」仍被拿掉', riderArts.every((a) => !('internal_note' in a)));
+const riderFolders = (await as(RIDER1, () => get('/api/records/kb_folder')))[1];
+check('KB：資料夾也依政策過濾（外送員 2 個）', names(riderFolders, 'name') === '外送規範、營業 SOP', names(riderFolders, 'name'));
+const clerkArts = (await as(CLERK, () => get('/api/records/kb_article')))[1];
+check('KB：店員（門市部門）看得到 5 篇（含「取代」的大客戶資料夾）', clerkArts.length === 5, names(clerkArts, 'title'));
+const idOf = (rows, t) => rows.find((r) => r.title === t || r.name === t).id;
+check('KB：讀取不在範圍的單篇被擋（外送員讀拿鐵文章）', (await as(RIDER1, () => get('/api/records/kb_article/' + idOf(kbAdminArts, '拿鐵偏酸怎麼辦'))))[0] === 403);
+
+// 操作權限與政策是兩層：外送員先被授權「可修改文章」，但政策只讓他編輯「外送規範」
+check('後台給外送員「新增、修改文章」', (await as(ADMIN, () => call('PUT', '/api/access/object_perms', { role: 'rider', object: 'kb_article', can_read: true, can_create: true, can_write: true, can_delete: false, scope: 'policy' })))[0] === 200);
+check('KB：外送員可以改「外送規範」底下的文章（政策給了編輯）', (await as(RIDER1, () => call('PUT', '/api/records/kb_article/' + idOf(kbAdminArts, '外送範圍與時間'), { tags: '外送 範圍 保溫 時間 雨天' })))[0] === 200);
+check('KB：外送員改「營業 SOP」文章被擋（政策只給檢視）', (await as(RIDER1, () => call('PUT', '/api/records/kb_article/' + idOf(kbAdminArts, '開店流程'), { tags: '亂改' })))[0] === 403);
+const folders = (await as(ADMIN, () => get('/api/records/kb_folder')))[1];
+const deliveryFolder = idOf(folders, '外送規範');
+const sopFolder = idOf(folders, '營業 SOP');
+check('KB：外送員在「外送規範」新增文章可以', (await as(RIDER1, () => call('POST', '/api/records/kb_article', { title: '雨天外送', folder: deliveryFolder, status: '草稿', body: '雨天加 10 分鐘' })))[0] === 201);
+check('KB：外送員在「營業 SOP」新增文章被擋（沒有編輯權）', (await as(RIDER1, () => call('POST', '/api/records/kb_article', { title: '亂建', folder: sopFolder, status: '草稿', body: 'x' })))[0] === 403);
+const rainId = idOf((await as(RIDER1, () => get('/api/records/kb_article')))[1], '雨天外送');
+check('KB：把文章搬進沒編輯權的資料夾也被擋', (await as(RIDER1, () => call('PUT', '/api/records/kb_article/' + rainId, { folder: sopFolder })))[0] === 403);
+check('KB：店員不能改「取代」資料夾「大客戶」的文章（只有檢視）', (await as(CLERK, () => call('PUT', '/api/records/kb_article/' + idOf(kbAdminArts, 'VIP 客人招待'), { tags: 'x' })))[0] === 403);
+check('KB：店員可以改「客訴處理」的文章（門市部門有編輯）', (await as(CLERK, () => call('PUT', '/api/records/kb_article/' + idOf(kbAdminArts, '拿鐵偏酸怎麼辦'), { tags: '拿鐵 酸 客訴 重做 淺焙' })))[0] === 200);
+
+// 搜尋（AI／MCP）與讀取紀錄
 const kbSearch = async (key, query) => JSON.parse((await mcp(key, 'tools/call', { name: 'search_knowledge', arguments: { query } }))[1].result.content[0].text);
-const hit = await kbSearch(rkey, '拿鐵偏酸怎麼辦');
-check('KB：MCP 搜尋找得到「拿鐵偏酸」文章', hit.length >= 1 && hit[0].標題 === '拿鐵偏酸怎麼辦', JSON.stringify(hit).slice(0, 200));
-check('KB：搜尋結果不含敏感的內部備註', !JSON.stringify(hit).includes('內部備註') && !JSON.stringify(hit).includes('90 元'));
-check('KB：草稿文章搜尋不到', (await kbSearch(rkey, '對帳 差額')).length === 0);
-check('後台收回外送員讀取 KB 權限', (await as(ADMIN, () => call('PUT', '/api/access/object_perms', { role: 'rider', object: 'kb_article', can_read: false, can_create: false, can_write: false, can_delete: false, scope: 'all' })))[0] === 200);
-check('KB：收回後搜尋立刻查不到（AI 一樣）', (await kbSearch(rkey, '拿鐵偏酸怎麼辦')).length === 0 && (await as(RIDER1, () => get('/api/records/kb_article')))[0] === 403);
+check('KB：外送員搜不到沒開給他的「拿鐵偏酸」', (await kbSearch(rkey, '拿鐵偏酸怎麼辦')).length === 0);
+const hit = await kbSearch(rkey, '開店前 預熱');
+check('KB：外送員搜得到有權限的「開店流程」，且沒有內部備註', hit.length === 1 && hit[0].標題 === '開店流程' && !JSON.stringify(hit).includes('零用金短少'), JSON.stringify(hit).slice(0, 160));
+check('KB：草稿被單篇政策拒絕，搜尋不到', (await kbSearch(rkey, '對帳 差額')).length === 0);
+await as(RIDER1, () => get('/api/records/kb_article/' + idOf(kbAdminArts, '開店流程')));
+const audit2 = (await as(ADMIN, () => get('/api/access/audit')))[1];
+check('KB：讀取文章有留紀錄（誰讀了哪篇）', audit2.some((a) => a.action === 'kb.read' && /開店流程|外送範圍/.test(a.detail)));
+
+// 政策改了立刻生效：把「客訴處理」的政策停用 → 店員（門市）預設拒絕
+const complaint = polAdmin.find((p) => p.reason === '客訴只有門市處理');
+check('管理者停用「客訴處理」的政策', (await as(ADMIN, () => call('PUT', '/api/records/kb_policy/' + complaint.id, { status: '停用' })))[0] === 200);
+check('KB：政策停用後，店員立刻看不到客訴文章（預設拒絕）', !(await as(CLERK, () => get('/api/records/kb_article')))[1].some((a) => a.title === '拿鐵偏酸怎麼辦'));
+check('管理者重新啟用', (await as(ADMIN, () => call('PUT', '/api/records/kb_policy/' + complaint.id, { status: '生效' })))[0] === 200);
+check('KB：重新啟用後店員又看得到', (await as(CLERK, () => get('/api/records/kb_article')))[1].some((a) => a.title === '拿鐵偏酸怎麼辦'));
+check('「依知識庫政策」不能用在別的物件', (await as(ADMIN, () => call('PUT', '/api/access/object_perms', { role: 'rider', object: 'customer', can_read: true, scope: 'policy' })))[0] === 422);
+check('政策規則：套用到資料夾卻沒選資料夾被擋', (await as(ADMIN, () => call('POST', '/api/records/kb_policy', { target_type: '資料夾', mode: '追加', status: '草稿', subjects: [] })))[0] === 422);
+check('有效權限：外送員的知識文章看得到 3 / 6 筆（含新建的一篇）', (await as(ADMIN, () => get('/api/access/effective/' + r1.id)))[1].objects.find((o) => o.name === 'kb_article').visible === 3);
 
 console.log(fails ? `\n${fails} 項失敗` : '\n全部通過');
 process.exit(fails ? 1 : 0);
