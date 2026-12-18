@@ -421,7 +421,7 @@ async function mcpTool(env, meta, who, name, args) {
     return describe(meta, await visibleAll(env, meta, who), args.object, row, role);
   }
   if (name === 'search_knowledge') {
-    return searchKb(env, meta, who, args.query, Math.min(Number(args.limit) || 3, 10));
+    return searchKb(env, meta, who, args.query, Math.min(Number(args.limit) || 3, 10), args.kind || null);
   }
   if (name === 'create_record' || name === 'update_record') {
     check(args.object);
@@ -704,12 +704,12 @@ const grams = (t) => {
   }
   return [...out];
 };
-async function searchKb(env, meta, who, query, limit = 3) {
+async function searchKb(env, meta, who, query, limit = 3, kind = null) {
   if (!canObject(meta, who.role, 'kb_article', 'read')) return [];
   const rows = await visibleAll(env, meta, who);
   const q = grams(query);
   if (!q.length) return [];
-  const scored = rows.filter((r) => r.object === 'kb_article' && r.data.status === '已發布').map((r) => {
+  const scored = rows.filter((r) => r.object === 'kb_article' && r.data.status === '已發布' && (!kind || (r.data.kind || '文章') === kind)).map((r) => {
     const title = String(r.data.title || '').toLowerCase();
     const rest = `${r.data.tags || ''} ${r.data.body || ''}`.toLowerCase();
     return { row: r, score: q.reduce((n, g) => n + (title.includes(g) ? 3 : 0) + (rest.includes(g) ? 1 : 0), 0) };
@@ -719,6 +719,20 @@ async function searchKb(env, meta, who, query, limit = 3) {
     return { ...d, 命中分數: undefined };
   }));
 }
+
+// 新需求用：目前有哪些物件與關聯（只列這個人讀得到的），以及知識庫裡的 Skill（做事 SOP）
+function schemaSummary(meta, who) {
+  return meta.objects.filter((o) => canObject(meta, who.role, o.name, 'read') && !['kb_policy'].includes(o.name)).map((o) => ({
+    物件: `${o.label}（${o.name}，${o.kind}）`,
+    欄位: readableFields(meta, o.name, who.role).map((f) => f.type === 'link' ? `${f.label}→連結${f.link_to}` : f.type === 'table' ? `${f.label}（子表：${f.options.map((c) => c.label).join('、')}）` : `${f.label}（${f.type}）`),
+  }));
+}
+async function skillsFor(env, meta, who) {
+  if (!canObject(meta, who.role, 'kb_article', 'read')) return [];
+  const rows = await visibleAll(env, meta, who);
+  return rows.filter((r) => r.object === 'kb_article' && r.data.status === '已發布' && r.data.kind === 'Skill').map((r) => ({ 標題: r.data.title, SOP: r.data.body }));
+}
+const NEEDS_DESIGN = /新增.{0,6}(物件|功能|需求)|新需求|想(要|做|追蹤|加)|要加|怎麼設計|設計.{0,4}(物件|欄位|關聯)|拆.{0,3}物件|情境|變化|開分店|訂閱|加盟|外送|排班|庫存|配方/;
 
 // 把一筆資料轉成角色看得到的文字（連結換成名字），給 AI 當上下文
 async function describe(meta, rows, object, row, role) {
@@ -765,8 +779,13 @@ async function ai(env, meta, who, action, body) {
     }
     const kb = await searchKb(env, meta, who, question);
     if (kb.length) context['知識庫文章（依你的權限搜尋）'] = kb;
+    if (NEEDS_DESIGN.test(question)) {
+      const skills = await skillsFor(env, meta, who);
+      if (skills.length) context['Skill（做事 SOP：遇到新需求，照這個做）'] = skills;
+      context['目前 CRM 已有的物件與欄位（先重用，不要重建）'] = schemaSummary(meta, who);
+    }
     const result = await runAI(env, [
-      { role: 'system', content: '你是小時光咖啡店的 CRM 助理。只根據下面提供的資料回答（含知識庫文章），資料裡沒有的就說不知道，不要編造；引用知識庫時說出文章標題。用繁體中文，簡短回答。你只能讀取資料，不能修改。\n資料：' + JSON.stringify(context) },
+      { role: 'system', content: '你是小時光咖啡店的 CRM 助理。只根據下面提供的資料回答（含知識庫文章），資料裡沒有的就說不知道，不要編造；引用知識庫時說出文章標題。若使用者描述的是新需求，就照資料裡的 Skill 步驟：先重用現有物件，再列出要新增的物件（至少說明名稱、主檔或單據、重點欄位、連結或子表與理由、規則、權限），並說明你的取捨。用繁體中文，簡短回答。你只能讀取資料，不能修改。\n資料：' + JSON.stringify(context) },
       { role: 'user', content: question },
     ]);
     return json({ answer: result.response });

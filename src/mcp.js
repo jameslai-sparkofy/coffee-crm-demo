@@ -20,7 +20,7 @@ export const TOOLS = [
   {
     name: 'search_knowledge',
     description: '搜尋知識庫文章（只搜尋已發布、而且你有權限看的）。回答店裡的做法、規範前先查這個。',
-    inputSchema: obj({ query: { type: 'string', description: '問題或關鍵字，例如：拿鐵偏酸怎麼辦' }, limit: { type: 'number' } }, ['query']),
+    inputSchema: obj({ query: { type: 'string', description: '問題或關鍵字，例如：拿鐵偏酸怎麼辦' }, limit: { type: 'number' }, kind: { type: 'string', description: '只找某一類：文章 或 Skill。遇到新需求，先用 kind=Skill 查「需求拆物件 SOP」' } }, ['query']),
   },
   {
     name: 'create_record',

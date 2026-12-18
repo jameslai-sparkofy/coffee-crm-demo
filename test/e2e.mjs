@@ -192,18 +192,20 @@ check('沒有權限的人問不存在的編號，也只得到「沒權限」，�
 // ================= 知識庫（KB）：資料夾樹＋政策物件 =================
 const names = (rows, k) => rows.map((r) => r[k]).sort().join('、');
 const kbAdminArts = (await as(ADMIN, () => get('/api/records/kb_article')))[1];
-check('KB：管理者看得到全部 5 篇與內部備註', kbAdminArts.length === 5 && kbAdminArts.some((a) => a.internal_note));
+check('KB：管理者看得到全部 38 篇（5 篇示範＋16 情境＋16 參考答案＋1 Skill）與內部備註', kbAdminArts.length === 38 && kbAdminArts.some((a) => a.internal_note), String(kbAdminArts.length));
 const polAdmin = (await as(ADMIN, () => get('/api/records/kb_policy')))[1];
-check('KB：政策是物件，有子表「對象」，共 5 條', polAdmin.length === 5 && polAdmin.every((p) => Array.isArray(p.subjects) && p.subjects.length), JSON.stringify(polAdmin[0]).slice(0, 200));
+check('KB：政策是物件，有子表「對象」，共 7 條', polAdmin.length === 7 && polAdmin.every((p) => Array.isArray(p.subjects) && p.subjects.length), JSON.stringify(polAdmin[0]).slice(0, 200));
 check('KB：政策只有管理者能看（外送員、店員都被擋）', (await as(RIDER1, () => get('/api/records/kb_policy')))[0] === 403 && (await as(CLERK, () => get('/api/records/kb_policy')))[0] === 403);
 
 const riderArts = (await as(RIDER1, () => get('/api/records/kb_article')))[1];
-check('KB：外送員依政策只看得到 2 篇（開店流程、外送範圍；草稿被單篇拒絕、客訴與大客戶沒開給他）', names(riderArts, 'title') === '外送範圍與時間、開店流程', names(riderArts, 'title'));
+const plain = (rows) => rows.filter((a) => !a.title.startsWith('情境') && !a.title.startsWith('Skill'));
+check('KB：外送員依政策只看得到開店流程與外送範圍（草稿被單篇拒絕、客訴與大客戶沒開給他），另外看得到 16 個情境與 Skill', names(plain(riderArts), 'title') === '外送範圍與時間、開店流程' && riderArts.length === 19, String(riderArts.length));
+check('KB：外送員看不到講師參考答案（沒有政策＝預設拒絕）', !riderArts.some((a) => a.title.startsWith('參考答案')));
 check('KB：敏感欄位「內部備註」仍被拿掉', riderArts.every((a) => !('internal_note' in a)));
 const riderFolders = (await as(RIDER1, () => get('/api/records/kb_folder')))[1];
-check('KB：資料夾也依政策過濾（外送員 2 個）', names(riderFolders, 'name') === '外送規範、營業 SOP', names(riderFolders, 'name'));
+check('KB：資料夾也依政策過濾（外送員 4 個）', names(riderFolders, 'name') === 'Skill 做事方法、外送規範、營業 SOP、練習情境', names(riderFolders, 'name'));
 const clerkArts = (await as(CLERK, () => get('/api/records/kb_article')))[1];
-check('KB：店員（門市部門）看得到 5 篇（含「取代」的大客戶資料夾）', clerkArts.length === 5, names(clerkArts, 'title'));
+check('KB：店員（門市部門）看得到 22 篇（5 篇示範＋16 情境＋Skill；參考答案看不到）', clerkArts.length === 22, names(clerkArts, 'title'));
 const idOf = (rows, t) => rows.find((r) => r.title === t || r.name === t).id;
 check('KB：讀取不在範圍的單篇被擋（外送員讀拿鐵文章）', (await as(RIDER1, () => get('/api/records/kb_article/' + idOf(kbAdminArts, '拿鐵偏酸怎麼辦'))))[0] === 403);
 
@@ -222,11 +224,20 @@ check('KB：店員不能改「取代」資料夾「大客戶」的文章（只�
 check('KB：店員可以改「客訴處理」的文章（門市部門有編輯）', (await as(CLERK, () => call('PUT', '/api/records/kb_article/' + idOf(kbAdminArts, '拿鐵偏酸怎麼辦'), { tags: '拿鐵 酸 客訴 重做 淺焙' })))[0] === 200);
 
 // 搜尋（AI／MCP）與讀取紀錄
-const kbSearch = async (key, query) => JSON.parse((await mcp(key, 'tools/call', { name: 'search_knowledge', arguments: { query } }))[1].result.content[0].text);
-check('KB：外送員搜不到沒開給他的「拿鐵偏酸」', (await kbSearch(rkey, '拿鐵偏酸怎麼辦')).length === 0);
-const hit = await kbSearch(rkey, '開店前 預熱');
-check('KB：外送員搜得到有權限的「開店流程」，且沒有內部備註', hit.length === 1 && hit[0].標題 === '開店流程' && !JSON.stringify(hit).includes('零用金短少'), JSON.stringify(hit).slice(0, 160));
-check('KB：草稿被單篇政策拒絕，搜尋不到', (await kbSearch(rkey, '對帳 差額')).length === 0);
+const kbSearch = async (key, query, kind) => JSON.parse((await mcp(key, 'tools/call', { name: 'search_knowledge', arguments: { query, kind } }))[1].result.content[0].text);
+check('KB：外送員搜不到沒開給他的「拿鐵偏酸」文章', !(await kbSearch(rkey, '拿鐵偏酸怎麼辦')).some((h) => h.標題 === '拿鐵偏酸怎麼辦'));
+const hit = (await kbSearch(rkey, '開店前 預熱')).filter((h) => h.標題 === '開店流程');
+check('KB：外送員搜得到有權限的「開店流程」，且沒有內部備註', hit.length === 1 && !JSON.stringify(hit).includes('零用金短少'), JSON.stringify(hit).slice(0, 160));
+check('KB：草稿被單篇政策拒絕，搜尋不到', !(await kbSearch(rkey, '對帳 差額')).some((h) => h.標題 === '關店對帳（草稿）'));
+const akey = (await as(ADMIN, () => call('POST', '/api/me/keys', { label: 'a2' })))[1].key;
+check('Skill：用 kind=Skill 能找到「需求拆物件 SOP」，包含步驟與輸出格式', (await kbSearch(rkey, '新需求 拆物件 設計', 'Skill')).some((h) => h.標題 === 'Skill：需求拆物件 SOP' && String(h.內容).includes('輸出格式')));
+check('Skill：kind=Skill 不會混進一般文章', (await kbSearch(rkey, '新需求 拆物件 設計', 'Skill')).every((h) => h.類型 === 'Skill'));
+check('參考答案是草稿：連管理者的 AI／MCP 搜尋也不會用到', !(await kbSearch(akey, '參考答案 要新增的物件 連鎖展店')).some((h) => String(h.標題).startsWith('參考答案')));
+const scen = kbAdminArts.filter((a) => a.title.startsWith('情境'));
+const answers = kbAdminArts.filter((a) => a.title.startsWith('參考答案'));
+check('16 個練習情境、16 份參考答案', scen.length === 16 && answers.length === 16, `${scen.length}/${answers.length}`);
+check('每份參考答案至少新增 3 個物件', answers.every((a) => { const m = /要新增的物件（(\d+) 個）/.exec(a.body); return m && Number(m[1]) >= 3; }));
+check('每個情境都要求至少 3 個物件並附先想一想', scen.every((a) => a.body.includes('至少 3 個') && a.body.includes('先想一想')));
 await as(RIDER1, () => get('/api/records/kb_article/' + idOf(kbAdminArts, '開店流程')));
 const audit2 = (await as(ADMIN, () => get('/api/access/audit')))[1];
 check('KB：讀取文章有留紀錄（誰讀了哪篇）', audit2.some((a) => a.action === 'kb.read' && /開店流程|外送範圍/.test(a.detail)));
@@ -239,7 +250,7 @@ check('管理者重新啟用', (await as(ADMIN, () => call('PUT', '/api/records/
 check('KB：重新啟用後店員又看得到', (await as(CLERK, () => get('/api/records/kb_article')))[1].some((a) => a.title === '拿鐵偏酸怎麼辦'));
 check('「依知識庫政策」不能用在別的物件', (await as(ADMIN, () => call('PUT', '/api/access/object_perms', { role: 'rider', object: 'customer', can_read: true, scope: 'policy' })))[0] === 422);
 check('政策規則：套用到資料夾卻沒選資料夾被擋', (await as(ADMIN, () => call('POST', '/api/records/kb_policy', { target_type: '資料夾', mode: '追加', status: '草稿', subjects: [] })))[0] === 422);
-check('有效權限：外送員的知識文章看得到 3 / 6 筆（含新建的一篇）', (await as(ADMIN, () => get('/api/access/effective/' + r1.id)))[1].objects.find((o) => o.name === 'kb_article').visible === 3);
+check('有效權限：外送員的知識文章看得到 20 筆（開店流程、外送範圍、新建一篇＋16 情境＋Skill）', (await as(ADMIN, () => get('/api/access/effective/' + r1.id)))[1].objects.find((o) => o.name === 'kb_article').visible === 20);
 
 console.log(fails ? `\n${fails} 項失敗` : '\n全部通過');
 process.exit(fails ? 1 : 0);
