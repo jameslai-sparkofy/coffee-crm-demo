@@ -35,6 +35,8 @@ const orderLabel = (id) => { const o = S.cache.order.find((x) => x.id === Number
 const fuTime = (r) => r.event_time || r.created_at || '';
 const sorted = (rows) => [...rows].sort((a, b) => String(fuTime(b)).localeCompare(String(fuTime(a))));
 
+const can = (action) => !!(S.meta && S.meta.perms && S.meta.perms.follow_up && S.meta.perms.follow_up[action]);
+
 async function refresh() {
   S.meta = await api('meta');
   const [fu, cu, od] = await Promise.all([api('records/follow_up'), api('records/customer'), api('records/order')]);
@@ -61,6 +63,12 @@ async function boot() {
   if (!st.user) return showLogin(st.setup_needed ? '還沒有人建立店長帳號，請先到電腦版首頁建立。' : '');
   S.user = st.user;
   await refresh();
+  if (!S.meta.objects.some((o) => o.name === 'follow_up') || !S.meta.objects.some((o) => o.name === 'customer')) {
+    $('#view').innerHTML = '<div class="card"><h3>你沒有使用手機版的權限</h3><p class="muted">手機版需要「跟進記錄」和「顧客」的讀取權限。請管理者到電腦版後台幫你設定。</p><button class="btn ghost" id="out2">登出</button></div>';
+    $('#tabs').hidden = true; $('#fab').hidden = true;
+    $('#out2').onclick = async () => { await api('auth/logout', 'POST', {}); S.user = null; showLogin(); };
+    return;
+  }
   $('#tabs').hidden = false; $('#fab').hidden = false; $('#bar-user').hidden = false;
   $('#bar-user').textContent = (st.user.name || '?').slice(0, 1);
   go(S.tab);
@@ -71,7 +79,7 @@ function go(tab) {
   S.tab = tab;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === tab));
   $('#bar-title').textContent = { home: '小時光', feed: '跟進記錄', customers: '顧客', me: '我的' }[tab];
-  $('#fab').hidden = tab === 'me';
+  $('#fab').hidden = tab === 'me' || !can('create');
   ({ home: renderHome, feed: renderFeed, customers: renderCustomers, me: renderMe })[tab]();
   window.scrollTo(0, 0);
 }
@@ -150,7 +158,7 @@ function renderCustomers() {
 function renderMe() {
   $('#view').innerHTML = `<div class="card"><div class="kv"><span>名稱</span><b>${esc(S.user.name)}</b></div>
     <div class="kv"><span>手機（帳號）</span><span>${esc(S.user.phone)}</span></div>
-    <div class="kv"><span>角色</span><span>${S.user.role === 'manager' ? '店長' : '店員'}</span></div></div>
+    <div class="kv"><span>角色</span><span>${esc(S.user.role_label || '沒有角色')}</span></div></div>
     <a class="btn ghost" style="display:block;text-align:center;text-decoration:none;margin-bottom:10px" href="/">打開電腦版（含後台設定與 MCP）</a>
     <button class="btn danger" id="out">登出</button>
     <h3>這個手機版跟電腦版有什麼不同？</h3>
@@ -235,12 +243,12 @@ function openComposer(id, prefill) {
         <div class="row" style="margin-top:8px"><button type="button" class="btn ghost" id="p-gps">📍 取得目前位置</button></div>
         <div class="muted" id="p-gpsmsg">${d.lat !== '' && d.lat != null ? `已定位：${esc(d.lat)}, ${esc(d.lng)}` : '定位只記座標，不會自動查地址。'}</div></div>
       <div class="fld"><label>照片或附件（簡化版：只記檔名）</label><input type="file" id="p-file"><div class="muted">${d.photo ? '目前：' + esc(d.photo) : ''}</div></div>
-      <div class="row"><button class="btn" id="p-save">${old ? '儲存' : '送出'}</button>${old && S.user.role === 'manager' ? '<button class="btn danger" id="p-del">刪除</button>' : ''}</div>`;
+      <div class="row">${(old ? can('write') : can('create')) ? `<button class="btn" id="p-save">${old ? '儲存' : '送出'}</button>` : '<span class="tag off">唯讀</span>'}${old && can('delete') ? '<button class="btn danger" id="p-del">刪除</button>' : ''}</div>`;
     $('[data-x]', sh.el).onclick = sh.close;
     sh.el.querySelectorAll('[data-ch]').forEach((b) => (b.onclick = () => { sync(); const n = b.dataset.ch; d[n] = d[n] === b.dataset.v && n !== 'kind' ? '' : b.dataset.v; draw(); }));
     $('#p-cust', sh.el).onclick = async () => { sync(); const c = await pickCustomer(); if (c) { if (Number(c) !== Number(d.customer)) d.order = ''; d.customer = c; } draw(); };
     $('#p-gps', sh.el).onclick = locate;
-    $('#p-save', sh.el).onclick = save;
+    if ($('#p-save', sh.el)) $('#p-save', sh.el).onclick = save;
     const del = $('#p-del', sh.el);
     if (del) del.onclick = async () => { if (!confirm('刪除這筆跟進？')) return; try { await api('records/follow_up/' + id, 'DELETE'); await refresh(); sh.close(); go(S.tab); toast('已刪除'); } catch (e) { errs = errList(e); draw(); } };
   };

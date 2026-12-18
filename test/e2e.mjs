@@ -85,5 +85,108 @@ const schema = JSON.parse((await mcp(key, 'tools/call', { name: 'describe_schema
 const showObj = schema.物件.find((o) => o.代號 === 'showcase');
 check('MCP describe_schema 列出新元件類型', ['money', 'percent', 'bool', 'duration'].every((t) => showObj.欄位.some((f) => f.類型 === t)));
 
+
+// ================= 權限系統（後台可設定）=================
+const loginAs = async (phone, pw) => { cookie = ''; const r = await call('POST', '/api/auth/login', { phone, password: pw }); return r[0] === 200 ? cookie : null; };
+const as = async (c, fn) => { const keep = cookie; cookie = c; try { return await fn(); } finally { cookie = keep; } };
+const ADMIN = await loginAs('0911111111', 'password123');
+const get = (path) => call('GET', path);
+
+// 後台建使用者：外送員用「部門預設角色」，不指定個人角色
+check('建立兩位外送部門的人（不指定個人角色）',
+  (await as(ADMIN, () => call('POST', '/api/users', { name: '阿外', phone: '0933000001', department: 'delivery' })))[0] === 201
+  && (await as(ADMIN, () => call('POST', '/api/users', { name: '小送', phone: '0933000002', department: 'delivery' })))[0] === 201);
+const users = (await as(ADMIN, () => get('/api/users')))[1];
+const r1 = users.find((u) => u.phone === '0933000001');
+check('沿用部門預設角色：有效角色是外送員，來源寫明', r1.effective_label === '外送員' && /部門/.test(r1.source), JSON.stringify(r1));
+const RIDER1 = await loginAs('0933000001', '000001');
+const RIDER2 = await loginAs('0933000002', '000002');
+await as(ADMIN, () => call('POST', '/api/users', { name: '新店員', phone: '0944000001', role: 'clerk' }));
+const CLERK = await loginAs('0944000001', '000001');  // 前面的店員帳號已被登入鎖定測試鎖住，換一位
+
+// 沒有任何角色 ＝ 什麼都不能做（預設拒絕）
+await as(ADMIN, () => call('POST', '/api/users', { name: '無角色', phone: '0933000009', role: 'clerk' }));
+const nobodyId = (await as(ADMIN, () => get('/api/users')))[1].find((u) => u.phone === '0933000009').id;
+check('把人的角色與部門都清掉', (await as(ADMIN, () => call('PUT', '/api/users/' + nobodyId, { role: '', department: '' })))[0] === 200);
+const NOBODY = await loginAs('0933000009', '000009');
+check('沒有角色的人：meta 沒有任何物件', (await as(NOBODY, () => get('/api/meta')))[1].objects.length === 0);
+check('沒有角色的人：讀顧客被擋', (await as(NOBODY, () => get('/api/records/customer')))[0] === 403);
+
+// 外送員：只讀三個物件，看不到其他物件的存在
+const rm = (await as(RIDER1, () => get('/api/meta')))[1];
+check('外送員只看得到被授權的 4 個物件', rm.objects.map((o) => o.name).sort().join() === 'customer,drink,follow_up,order', rm.objects.map((o) => o.name).join());
+check('外送員讀顧客可以', (await as(RIDER1, () => get('/api/records/customer')))[0] === 200);
+check('外送員讀沒授權的物件（元件展示）被擋', (await as(RIDER1, () => get('/api/records/showcase')))[0] === 403);
+check('外送員不能新增顧客', (await as(RIDER1, () => call('POST', '/api/records/customer', { name: '偷建', phone: '0900', type: '一般' })))[0] === 403);
+check('外送員不能改顧客', (await as(RIDER1, () => call('PUT', '/api/records/customer/1', { name: '被改了' })))[0] === 403);
+check('外送員不能進後台 API', (await as(RIDER1, () => get('/api/access/overview')))[0] === 403 && (await as(RIDER1, () => get('/api/users')))[0] === 403);
+
+// 資料範圍：只有自己建立的
+check('外送員看不到別人寫的跟進（示範資料與店長寫的）', (await as(RIDER1, () => get('/api/records/follow_up')))[1].length === 0);
+const mine = await as(RIDER1, () => call('POST', '/api/records/follow_up', { customer: 2, content: '阿外送完餐', kind: '單純記錄' }));
+check('外送員可以新增自己的跟進', mine[0] === 201);
+check('外送員看得到自己寫的，而且只有 1 筆', (await as(RIDER1, () => get('/api/records/follow_up')))[1].length === 1);
+check('另一位外送員看不到阿外的跟進', (await as(RIDER2, () => get('/api/records/follow_up')))[1].length === 0);
+check('另一位外送員直接讀那一筆也被擋', (await as(RIDER2, () => get('/api/records/follow_up/' + mine[1].id)))[0] === 403);
+check('另一位外送員改那一筆也被擋', (await as(RIDER2, () => call('PUT', '/api/records/follow_up/' + mine[1].id, { content: '偷改' })))[0] === 403);
+check('外送員自己的可以改', (await as(RIDER1, () => call('PUT', '/api/records/follow_up/' + mine[1].id, { content: '改過' })))[0] === 200);
+check('外送員不能刪（沒有刪除權限）', (await as(RIDER1, () => call('DELETE', '/api/records/follow_up/' + mine[1].id)))[0] === 403);
+
+// MCP 與 AI 走同一套
+const rkey = (await as(RIDER1, () => call('POST', '/api/me/keys', { label: 'r' })))[1].key;
+const rschema = JSON.parse((await mcp(rkey, 'tools/call', { name: 'describe_schema', arguments: {} }))[1].result.content[0].text);
+check('MCP：外送員只看得到 4 個物件，並寫明資料範圍', rschema.物件.length === 4 && rschema.物件.find((o) => o.代號 === 'follow_up').資料範圍 === '只有自己建立的');
+const rlist = await mcp(rkey, 'tools/call', { name: 'list_records', arguments: { object: 'follow_up' } });
+check('MCP：列表一樣只有自己的 1 筆', JSON.parse(rlist[1].result.content[0].text).length === 1);
+const rbad = await mcp(rkey, 'tools/call', { name: 'create_record', arguments: { object: 'customer', data: { name: 'MCP偷建', phone: '1', type: '一般' } } });
+check('MCP：沒有新增權限被擋', rbad[1].result.isError === true || !!rbad[1].error, JSON.stringify(rbad[1]).slice(0, 160));
+
+// 後台改權限，立刻生效，也能收回
+const setPerm = (body) => as(ADMIN, () => call('PUT', '/api/access/object_perms', { role: 'rider', object: 'customer', can_read: true, can_create: false, can_write: false, can_delete: false, scope: 'all', ...body }));
+check('後台給外送員「修改顧客」', (await setPerm({ can_write: true }))[0] === 200);
+check('立刻生效：外送員可以改顧客', (await as(RIDER1, () => call('PUT', '/api/records/customer/1', { phone: '0900111222' })))[0] === 200);
+check('後台收回', (await setPerm({ can_write: false }))[0] === 200);
+check('立刻收回：外送員又不能改顧客', (await as(RIDER1, () => call('PUT', '/api/records/customer/1', { phone: '0900333444' })))[0] === 403);
+const strange = await setPerm({ can_read: false, can_write: true });
+check('只勾「修改」沒勾讀取：伺服器自動補上讀取', strange[0] === 200 && strange[1].can_read === 1);
+await setPerm({});
+check('資料範圍不是合法值被擋', (await setPerm({ scope: '亂寫' }))[0] === 422);
+
+// 資料範圍：自己＋下屬（部門主管）
+check('把「阿外」設成外送部門主管', (await as(ADMIN, () => call('PUT', '/api/access/departments/delivery', { manager_phone: '0933000001' })))[0] === 200);
+check('外送員跟進範圍改成「自己＋下屬」', (await as(ADMIN, () => call('PUT', '/api/access/object_perms', { role: 'rider', object: 'follow_up', can_read: true, can_create: true, can_write: true, can_delete: false, scope: 'self_and_subordinates' })))[0] === 200);
+const theirs = await as(RIDER2, () => call('POST', '/api/records/follow_up', { customer: 3, content: '小送的', kind: '單純記錄' }));
+check('主管（阿外）看得到下屬（小送）寫的，加上自己的共 2 筆', (await as(RIDER1, () => get('/api/records/follow_up')))[1].length === 2);
+check('下屬（小送）看不到主管的，只有自己 1 筆', (await as(RIDER2, () => get('/api/records/follow_up')))[1].length === 1);
+check('主管可以改下屬的', (await as(RIDER1, () => call('PUT', '/api/records/follow_up/' + theirs[1].id, { content: '主管補充' })))[0] === 200);
+
+// 有效權限檢視、稽核
+const eff = (await as(ADMIN, () => get('/api/access/effective/' + r1.id)))[1];
+const effFu = eff.objects.find((o) => o.name === 'follow_up');
+check('有效權限：看得到的資料筆數與總數', effFu.visible === 2 && effFu.total >= 6, JSON.stringify(effFu));
+check('有效權限：看不到沒授權的物件', eff.objects.find((o) => o.name === 'showcase').read === false);
+const audit = (await as(ADMIN, () => get('/api/access/audit')))[1];
+check('稽核：有權限異動紀錄', audit.some((a) => a.action === 'object_perm.update') && audit.some((a) => a.action === 'department.update'));
+check('稽核：被擋下的嘗試有留紀錄（誰、做什麼）', audit.some((a) => a.action === 'denied' && a.actor === '0933000002' && /follow_up/.test(a.detail)));
+
+// 角色、部門管理與防呆
+check('新增角色：預設什麼權限都沒有', (await as(ADMIN, () => call('POST', '/api/access/roles', { name: 'barista', label: '吧台' })))[0] === 201);
+await as(ADMIN, () => call('POST', '/api/users', { name: '吧台人', phone: '0933000010', role: 'barista' }));
+const BAR = await loginAs('0933000010', '000010');
+check('新角色一開始看不到任何物件', (await as(BAR, () => get('/api/meta')))[1].objects.length === 0);
+check('代號格式不對被擋', (await as(ADMIN, () => call('POST', '/api/access/roles', { name: 'Bad Name', label: 'x' })))[0] === 422);
+check('角色有人在用時不能刪', (await as(ADMIN, () => call('DELETE', '/api/access/roles/barista')))[0] === 409);
+check('內建角色不能刪', (await as(ADMIN, () => call('DELETE', '/api/access/roles/manager')))[0] === 400);
+check('不能取消內建管理者角色的管理者身分', (await as(ADMIN, () => call('PUT', '/api/access/roles/manager', { is_admin: false })))[0] === 400);
+const adminId = users.find((u) => u.phone === '0911111111').id;
+check('不能把最後一位管理者降級（不然沒人能管系統）', (await as(ADMIN, () => call('PUT', '/api/users/' + adminId, { role: 'clerk', department: '' })))[0] === 400);
+check('不能把最後一位管理者停用', (await as(ADMIN, () => call('PUT', '/api/users/' + adminId, { disabled: true })))[0] === 400);
+check('管理者角色不能被設定物件權限', (await as(ADMIN, () => call('PUT', '/api/access/object_perms', { role: 'manager', object: 'customer', can_read: false })))[0] === 400);
+check('部門裡有人不能刪', (await as(ADMIN, () => call('DELETE', '/api/access/departments/delivery')))[0] === 409);
+check('店員（有物件權限但不是管理者）進不了權限 API', (await as(CLERK, () => get('/api/access/audit')))[0] === 403);
+const drinkId = (await as(ADMIN, () => get('/api/records/drink')))[1][0].id;
+check('店員仍然不能刪除（設定檔給的）', (await as(CLERK, () => call('DELETE', '/api/records/drink/' + drinkId)))[0] === 403);
+check('沒有權限的人問不存在的編號，也只得到「沒權限」，不洩漏存不存在', (await as(RIDER1, () => call('DELETE', '/api/records/showcase/99999')))[0] === 403 && (await as(RIDER1, () => get('/api/records/showcase/99999')))[0] === 403);
+
 console.log(fails ? `\n${fails} 項失敗` : '\n全部通過');
 process.exit(fails ? 1 : 0);

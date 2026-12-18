@@ -16,6 +16,35 @@ export function canGroup(perms, role, group, mode) {
   return !!(p && (mode === 'write' ? p.can_write : p.can_read));
 }
 
+// ---------- 物件權限與資料範圍 ----------
+// 原則（對照元心）：預設拒絕；資料範圍只會「縮小」能看的列，不會多給操作權限；
+// 管理者角色不受資料範圍限制（UI 會明講，不做看起來能設、其實沒用的開關）。
+export const SCOPES = ['all', 'self', 'self_and_subordinates', 'department'];
+export const SCOPE_LABEL = { all: '全部資料', self: '只有自己建立的', self_and_subordinates: '自己＋下屬', department: '同部門的人建立的' };
+
+export function isAdminRole(meta, role) {
+  return !!(meta.roles || []).find((r) => r.name === role && r.is_admin);
+}
+
+export function objectPerm(meta, role, object) {
+  if (isAdminRole(meta, role)) return { read: true, create: true, write: true, delete: true, scope: 'all' };
+  const p = (meta.objectPerms || []).find((x) => x.role === role && x.object === object);
+  if (!p) return { read: false, create: false, write: false, delete: false, scope: 'self' };
+  return { read: !!p.can_read, create: !!p.can_create, write: !!p.can_write, delete: !!p.can_delete, scope: SCOPES.includes(p.scope) ? p.scope : 'self' };
+}
+
+export const canObject = (meta, role, object, action) => !!objectPerm(meta, role, object)[action];
+
+// who = { phone, subordinates:Set<手機>, departmentMembers:Set<手機> }；createdBy 是資料的建立人（手機）
+export function rowInScope(scope, createdBy, who) {
+  if (scope === 'all') return true;
+  if (!createdBy) return false;
+  if (createdBy === who.phone) return true;
+  if (scope === 'self_and_subordinates') return who.subordinates.has(createdBy);
+  if (scope === 'department') return who.departmentMembers.has(createdBy);
+  return false;
+}
+
 export function fieldsOf(meta, object) {
   return meta.fields.filter((f) => f.object === object);
 }

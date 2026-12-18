@@ -17,6 +17,9 @@ async function api(path, method = 'GET', body) {
 }
 const errList = (e) => (e && e.errors ? e.errors : [e && e.error ? e.error : '發生未知錯誤']);
 
+// 這個人對某個物件能不能做某件事（只用來決定顯示哪些按鈕；真正的檢查在伺服器）
+const can = (object, action) => !!(S.meta && S.meta.perms && S.meta.perms[object] && S.meta.perms[object][action]);
+
 async function refresh() {
   S.meta = await api('meta');
   for (const o of S.meta.objects) S.cache[o.name] = await api('records/' + o.name);
@@ -65,7 +68,7 @@ function computeSums(object, data) {
 // ---------- 版面 ----------
 function renderNav() {
   const items = S.meta.objects.map((o) => `<button data-v="${o.name}" class="${S.view === o.name ? 'on' : ''}">${esc(o.label)}</button>`);
-  if (S.role === 'manager') items.push(`<button data-v="admin" class="${S.view === 'admin' ? 'on' : ''}">後台設定</button>`);
+  if (S.isAdmin) items.push(`<button data-v="admin" class="${S.view === 'admin' ? 'on' : ''}">後台設定</button>`);
   $('#nav').innerHTML = items.join('');
   $('#nav').querySelectorAll('button').forEach((b) => (b.onclick = () => go(b.dataset.v)));
 }
@@ -74,12 +77,14 @@ function go(view) {
   render();
 }
 function render() {
+  if (!S.view || (!['admin', '_mcp', '_pw'].includes(S.view) && !S.meta.objects.some((o) => o.name === S.view))) S.view = (S.meta.objects[0] || {}).name || '_none';
   renderNav();
   $('#layout').classList.toggle('noai', ['admin', '_mcp', '_pw'].includes(S.view));
   $('#ai-context').textContent = S.aiCtx ? `AI 正在讀：${objLabel(S.aiCtx.object)} #${S.aiCtx.id}` : '開一筆資料，AI 就會讀這一筆。';
   if (S.view === '_mcp') return renderMcp();
   if (S.view === '_pw') return renderPw();
   if (S.view === 'admin') return renderAdmin();
+  if (S.view === '_none') { $('#main').innerHTML = '<div class="card"><h3>你還沒有任何權限</h3><p class="muted">這個帳號沒有角色，或角色還沒被授權任何物件。請管理者到「後台設定 → 使用者／權限」幫你設定。</p></div>'; return; }
   if (S.form) return renderForm();
   renderList();
 }
@@ -89,12 +94,12 @@ function renderList() {
   const fs = fieldsOf(o).filter((f) => f.readable);
   const rows = S.cache[o] || [];
   $('#main').innerHTML = `
-    <div class="bar"><h2>${esc(objLabel(o))}</h2><button class="btn" id="new">新增</button><span class="muted">${rows.length} 筆</span></div>
+    <div class="bar"><h2>${esc(objLabel(o))}</h2>${can(o, 'create') ? '<button class="btn" id="new">新增</button>' : ''}<span class="muted">${rows.length} 筆</span></div>
     ${S.flash ? `<div class="ok">${esc(S.flash)}</div>` : ''}
     <table><tr><th>#</th>${fs.map((f) => `<th>${esc(f.label)}</th>`).join('')}</tr>
     ${rows.map((r) => `<tr class="click" data-id="${r.id}"><td>${r.id}</td>${fs.map((f) => `<td>${cellText(f, r[f.name])}</td>`).join('')}</tr>`).join('')}
     </table>`;
-  $('#new').onclick = () => openForm(o, null);
+  if ($('#new')) $('#new').onclick = () => openForm(o, null);
   document.querySelectorAll('tr.click').forEach((tr) => (tr.onclick = () => openForm(o, Number(tr.dataset.id))));
 }
 
@@ -163,13 +168,13 @@ function renderForm() {
     ${errors.length ? `<div class="errors">${errors.map((e) => `<div>${esc(e)}</div>`).join('')}</div>` : ''}
     <div class="formwrap">${cards}</div>
     <div class="bar">
-      <button class="btn" id="save">儲存</button>
+      ${can(object, id ? 'write' : 'create') ? '<button class="btn" id="save">儲存</button>' : '<span class="tag off">唯讀：你沒有修改的權限</span>'}
       <button class="btn ghost" id="back">返回</button>
-      ${id && S.role === 'manager' ? '<button class="btn danger" id="del">刪除</button>' : ''}
+      ${id && can(object, 'delete') ? '<button class="btn danger" id="del">刪除</button>' : ''}
     </div>
     ${id ? timelineHtml(object, id) : ''}
     ${rec ? `<div class="muted">最後修改：${esc(rec.updated_by)}　${esc(rec.updated_at)}</div>` : ''}
-    ${S.role === 'manager' ? `<div class="muted">想改這個畫面的排法？到「後台設定 → 對象管理 → ${esc(objLabel(object))} → 布局」。</div>` : ''}`;
+    ${S.isAdmin ? `<div class="muted">想改這個畫面的排法？到「後台設定 → 對象管理 → ${esc(objLabel(object))} → 布局」。</div>` : ''}`;
   bindForm();
   bindTimeline(object, id, data);
 }
@@ -183,7 +188,7 @@ function timelineHtml(object, id) {
   const rows = (S.cache.follow_up || []).filter((r) => Number(r[linkField.name]) === id)
     .sort((a, b) => String(b.event_time || b.created_at).localeCompare(String(a.event_time || a.created_at)));
   return `<section class="gcard tl"><h4>跟進時間軸 <small class="muted">（${rows.length} 筆；它們是「跟進記錄」物件，用連結指向這${esc(objLabel(object))}）</small></h4>
-    <button class="btn ghost" id="tl-new">＋ 新增跟進</button>
+    ${can('follow_up', 'create') ? '<button class="btn ghost" id="tl-new">＋ 新增跟進</button>' : ''}
     ${rows.map((r) => `<div class="tl-item" data-fu="${r.id}"><span class="tl-ic">${FU_ICON[r.kind] || '📝'}</span><div><div class="tl-h"><b>${esc(r.kind)}</b>${r.event ? ` <span class="tag">${esc(r.event)}</span>` : ''}${r.importance && r.importance !== '一般' ? ` <span class="tag ${r.importance === '緊急' ? 'off' : 'sub'}">${esc(r.importance)}</span>` : ''}<span class="muted"> ${esc(String(r.event_time || r.created_at || '').replace('T', ' ').slice(0, 16))}・${esc(r.created_by || '')}</span></div><div>${esc(r.content)}</div>${r.next_date ? `<div class="muted">下次跟進：${esc(r.next_date)}</div>` : ''}</div></div>`).join('') || '<p class="muted">還沒有跟進記錄。</p>'}</section>`;
 }
 function bindTimeline(object, id, data) {
@@ -304,7 +309,7 @@ async function renderAdmin() {
     if (A.tab === 'objects') await adminObjects();
     else if (A.tab === 'rules') adminRules();
     else if (A.tab === 'users') await adminUsers();
-    else adminPerms();
+    else await adminPerms();
   } catch (e) { $('#admin-body').innerHTML = errBox(e); }
 }
 async function adminAct(fn, okMsg) {
@@ -724,24 +729,114 @@ function adminRules() {
   }));
 }
 
-function adminPerms() {
-  const groups = [0, 1];
-  const roles = ['clerk', 'manager'];
-  const roleLabel = { clerk: '店員', manager: '店長' };
-  const get = (r, g) => S.meta.perms.find((p) => p.role === r && p.perm_group === g) || { can_read: 0, can_write: 0 };
-  $('#admin-body').innerHTML = `<p class="muted">欄位組 0＝基本，1＝敏感（成本、內部備註）。每個欄位屬於一個組，角色對整組設定「可讀、可改」。到「欄位」頁可以把欄位移到別的組。</p>
-    <table><tr><th>角色</th>${groups.map((g) => `<th>欄位組 ${g}</th>`).join('')}</tr>
-    ${roles.map((r) => `<tr><td>${roleLabel[r]}</td>${groups.map((g) => { const p = get(r, g); return `<td>
-      <label><input type="checkbox" data-r="${r}" data-g="${g}" data-k="can_read" ${p.can_read ? 'checked' : ''}> 可讀</label>
-      <label><input type="checkbox" data-r="${r}" data-g="${g}" data-k="can_write" ${p.can_write ? 'checked' : ''}> 可改</label></td>`; }).join('')}</tr>`).join('')}
-    </table>`;
-  document.querySelectorAll('[data-r]').forEach((el) => (el.onchange = () => {
-    const r = el.dataset.r, g = Number(el.dataset.g);
-    const cur = { ...get(r, g) };
-    cur[el.dataset.k] = el.checked ? 1 : 0;
-    if (cur.can_write) cur.can_read = 1;
-    adminAct(() => api('role_perms', 'PUT', { role: r, perm_group: g, can_read: cur.can_read, can_write: cur.can_write }), '權限已更新');
-  }));
+async function adminPerms() {
+  const A = S.admin;
+  A.ptab = A.ptab || 'roles';
+  const ptabs = [['roles', '角色與部門'], ['objects', '物件權限'], ['fields', '欄位組'], ['effective', '有效權限'], ['audit', '稽核紀錄']];
+  const ov = await api('access/overview');
+  $('#admin-body').innerHTML = `<div class="tabs sub">${ptabs.map(([k, l]) => `<button data-pt="${k}" class="${A.ptab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="perm-body"></div>`;
+  document.querySelectorAll('[data-pt]').forEach((b) => (b.onclick = () => { A.ptab = b.dataset.pt; S.flash = null; renderAdmin(); }));
+  const host = $('#perm-body');
+  const adminRoles = new Set(ov.roles.filter((r) => r.is_admin).map((r) => r.name));
+  const roleOpts = (sel, blank) => `${blank ? `<option value="">${blank}</option>` : ''}${ov.roles.map((r) => `<option value="${r.name}" ${sel === r.name ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}`;
+
+  if (A.ptab === 'roles') {
+    host.innerHTML = `<p class="muted"><strong>角色是資料，不是程式碼</strong>：在這裡新增、改名、刪除都不用改程式。使用者的有效角色＝<strong>個人角色 &gt; 部門預設角色 &gt; 無角色（什麼都不能做）</strong>。「管理者」角色永遠擁有全部物件、欄位與資料，並能進後台，所以至少要留一位。</p>
+      <h3>角色</h3>
+      <table><tr><th>名稱</th><th>代號</th><th>說明</th><th>管理者</th><th>人數</th><th></th></tr>
+      ${ov.roles.map((r) => `<tr><td><input data-rn="${r.name}" data-k="label" value="${esc(r.label)}"></td><td class="muted">${esc(r.name)}${r.builtin ? ' <span class="tag">內建</span>' : ''}</td>
+        <td><input data-rn="${r.name}" data-k="description" value="${esc(r.description || '')}"></td>
+        <td><input type="checkbox" data-rn="${r.name}" data-k="is_admin" ${r.is_admin ? 'checked' : ''} ${r.builtin && r.is_admin ? 'disabled' : ''}></td>
+        <td>${r.users}</td><td>${r.builtin ? '' : `<button class="btn ghost" data-rdel="${r.name}">刪除</button>`}</td></tr>`).join('')}</table>
+      <div class="form"><h3>新增角色</h3>
+        <div class="row"><label class="l">名稱</label><input id="nr-label" placeholder="例如：外場"></div>
+        <div class="row"><label class="l">代號</label><input id="nr-name" placeholder="小寫英文，例如 floor"></div>
+        <div class="row"><label class="l">說明</label><input id="nr-desc"></div>
+        <div class="muted">新角色預設什麼權限都沒有（預設拒絕），建好後到「物件權限」「欄位組」逐項打開。</div>
+        <button class="btn" id="nr-add">新增角色</button></div>
+      <h3>部門</h3>
+      <table><tr><th>名稱</th><th>代號</th><th>預設角色</th><th>部門主管（手機）</th><th>人數</th><th></th></tr>
+      ${ov.departments.map((d) => `<tr><td><input data-dn="${d.name}" data-k="label" value="${esc(d.label)}"></td><td class="muted">${esc(d.name)}</td>
+        <td><select data-dn="${d.name}" data-k="default_role">${roleOpts(d.default_role, '（無）')}</select></td>
+        <td><input data-dn="${d.name}" data-k="manager_phone" value="${esc(d.manager_phone || '')}" placeholder="主管的手機"></td>
+        <td>${d.users}</td><td><button class="btn ghost" data-ddel="${d.name}">刪除</button></td></tr>`).join('')}</table>
+      <div class="muted">部門主管的「下屬」＝他管的部門裡的人，資料範圍選「自己＋下屬」時會用到。</div>
+      <div class="form"><h3>新增部門</h3>
+        <div class="row"><label class="l">名稱</label><input id="nd-label" placeholder="例如：烘豆"></div>
+        <div class="row"><label class="l">代號</label><input id="nd-name" placeholder="小寫英文，例如 roast"></div>
+        <div class="row"><label class="l">預設角色</label><select id="nd-role">${roleOpts('', '（無）')}</select></div>
+        <button class="btn" id="nd-add">新增部門</button></div>`;
+    document.querySelectorAll('[data-rn]').forEach((el) => (el.onchange = () => {
+      const val = el.type === 'checkbox' ? el.checked : el.value;
+      adminAct(() => api('access/roles/' + el.dataset.rn, 'PUT', { [el.dataset.k]: val }), '角色已更新');
+    }));
+    document.querySelectorAll('[data-rdel]').forEach((b) => (b.onclick = () => { if (confirm('刪除這個角色？')) adminAct(() => api('access/roles/' + b.dataset.rdel, 'DELETE'), '角色已刪除'); }));
+    $('#nr-add').onclick = () => adminAct(() => api('access/roles', 'POST', { label: $('#nr-label').value, name: $('#nr-name').value, description: $('#nr-desc').value }), '角色已新增（目前沒有任何權限，請到「物件權限」設定）');
+    document.querySelectorAll('[data-dn]').forEach((el) => (el.onchange = () => adminAct(() => api('access/departments/' + el.dataset.dn, 'PUT', { [el.dataset.k]: el.value }), '部門已更新')));
+    document.querySelectorAll('[data-ddel]').forEach((b) => (b.onclick = () => { if (confirm('刪除這個部門？')) adminAct(() => api('access/departments/' + b.dataset.ddel, 'DELETE'), '部門已刪除'); }));
+    $('#nd-add').onclick = () => adminAct(() => api('access/departments', 'POST', { label: $('#nd-label').value, name: $('#nd-name').value, default_role: $('#nd-role').value }), '部門已新增');
+    return;
+  }
+
+  if (A.ptab === 'objects') {
+    const editable = ov.roles.filter((r) => !r.is_admin);
+    A.prole = editable.some((r) => r.name === A.prole) ? A.prole : (editable[0] || {}).name;
+    if (!A.prole) { host.innerHTML = '<p class="muted">目前只有管理者角色，沒有需要設定的角色。先到「角色與部門」新增。</p>'; return; }
+    const cur = (o) => ov.object_perms.find((p) => p.role === A.prole && p.object === o) || { can_read: 0, can_create: 0, can_write: 0, can_delete: 0, scope: 'self' };
+    host.innerHTML = `<p class="muted"><strong>預設拒絕</strong>：沒打勾就是不能做。打勾「新增／修改／刪除」會自動要求「讀取」。<strong>資料範圍只會縮小能看到的資料列</strong>（依資料的建立人判斷），不會多給操作權限；示範資料沒有建立人，所以範圍不是「全部」的角色看不到它們。管理者角色不受限制，所以不在這裡設定。</p>
+      <div class="row"><label class="l">設定哪個角色</label><select id="pr-role">${editable.map((r) => `<option value="${r.name}" ${A.prole === r.name ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select></div>
+      <table><tr><th>物件</th><th>讀取</th><th>新增</th><th>修改</th><th>刪除</th><th>資料範圍</th></tr>
+      ${ov.objects.map((o) => { const p = cur(o.name); return `<tr data-orow="${o.name}"><td>${esc(o.label)}</td>
+        ${['can_read', 'can_create', 'can_write', 'can_delete'].map((k) => `<td><input type="checkbox" data-k="${k}" ${p[k] ? 'checked' : ''}></td>`).join('')}
+        <td><select data-k="scope">${ov.scopes.map((x) => `<option value="${x.key}" ${p.scope === x.key ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></td></tr>`; }).join('')}</table>`;
+    $('#pr-role').onchange = (e) => { A.prole = e.target.value; renderAdmin(); };
+    document.querySelectorAll('[data-orow]').forEach((tr) => tr.querySelectorAll('[data-k]').forEach((el) => (el.onchange = () => {
+      const g = (k) => tr.querySelector(`[data-k="${k}"]`);
+      const body = { role: A.prole, object: tr.dataset.orow, can_read: g('can_read').checked, can_create: g('can_create').checked, can_write: g('can_write').checked, can_delete: g('can_delete').checked, scope: g('scope').value };
+      adminAct(() => api('access/object_perms', 'PUT', body), '物件權限已更新');
+    })));
+    return;
+  }
+
+  if (A.ptab === 'fields') {
+    const groups = [0, 1];
+    const editable = ov.roles.filter((r) => !r.is_admin);
+    const get = (r, g) => ov.role_perms.find((p) => p.role === r && p.perm_group === g) || { can_read: 0, can_write: 0 };
+    host.innerHTML = `<p class="muted">欄位組 0＝基本，1＝敏感（成本、內部備註）。每個欄位屬於一個組，角色對整組設定「可讀、可改」。到「對象管理 → 欄位」可以把欄位移到別的組。這是在「物件權限」之上再收一層：先要能讀這個物件，欄位組才有意義。</p>
+      <table><tr><th>角色</th>${groups.map((g) => `<th>欄位組 ${g}</th>`).join('')}</tr>
+      ${editable.map((r) => `<tr><td>${esc(r.label)}</td>${groups.map((g) => { const p = get(r.name, g); return `<td>
+        <label><input type="checkbox" data-r="${r.name}" data-g="${g}" data-k="can_read" ${p.can_read ? 'checked' : ''}> 可讀</label>
+        <label><input type="checkbox" data-r="${r.name}" data-g="${g}" data-k="can_write" ${p.can_write ? 'checked' : ''}> 可改</label></td>`; }).join('')}</tr>`).join('')}
+      </table>`;
+    document.querySelectorAll('[data-r]').forEach((el) => (el.onchange = () => {
+      const r = el.dataset.r, g = Number(el.dataset.g);
+      const c = { ...get(r, g) };
+      c[el.dataset.k] = el.checked ? 1 : 0;
+      adminAct(() => api('access/role_perms', 'PUT', { role: r, perm_group: g, can_read: c.can_read, can_write: c.can_write }), '欄位組權限已更新');
+    }));
+    return;
+  }
+
+  if (A.ptab === 'effective') {
+    const users = await api('users');
+    A.effUser = users.some((u) => u.id === A.effUser) ? A.effUser : (users[0] || {}).id;
+    const eff = A.effUser ? await api('access/effective/' + A.effUser) : null;
+    host.innerHTML = `<p class="muted">選一位使用者，看他<strong>實際</strong>能做什麼、看得到幾筆資料。這是用同一套判斷算出來的，不是另外寫的說明。</p>
+      <div class="row"><label class="l">使用者</label><select id="ef-user">${users.map((u) => `<option value="${u.id}" ${A.effUser === u.id ? 'selected' : ''}>${esc(u.name)}（${esc(u.phone)}）</option>`).join('')}</select></div>
+      ${eff ? `<div class="card"><b>${esc(eff.user.name)}</b>　有效角色：<span class="tag">${esc(eff.user.role_label || '無')}</span>　來源：${esc(eff.user.role_source)}
+        ${eff.subordinates.length ? `<br>下屬：${eff.subordinates.length} 人` : ''}</div>
+      <table><tr><th>物件</th><th>讀</th><th>新增</th><th>改</th><th>刪</th><th>資料範圍</th><th>看得到的資料</th><th>可讀欄位</th><th>可改欄位</th></tr>
+      ${eff.objects.map((o) => `<tr><td>${esc(o.label)}</td>${['read', 'create', 'write', 'delete'].map((k) => `<td>${o[k] ? '✔' : '－'}</td>`).join('')}
+        <td>${o.read ? esc(o.scope_label) : '－'}</td><td>${o.read ? `${o.visible} / ${o.total} 筆` : '看不到'}</td>
+        <td class="muted">${esc(o.read_fields.join('、') || '－')}</td><td class="muted">${esc(o.write_fields.join('、') || '－')}</td></tr>`).join('')}</table>` : ''}`;
+    $('#ef-user').onchange = (e) => { A.effUser = Number(e.target.value); renderAdmin(); };
+    return;
+  }
+
+  const log = await api('access/audit');
+  host.innerHTML = `<p class="muted">權限怎麼改的、誰被擋下來，都留在這裡（最近 200 筆）。「denied」是被擋下來的嘗試。</p>
+    <table><tr><th>時間</th><th>誰</th><th>動作</th><th>內容</th></tr>
+    ${log.map((l) => `<tr><td class="muted">${esc(l.at)}</td><td>${esc(l.actor)}</td><td><span class="tag ${l.action === 'denied' ? 'off' : ''}">${esc(l.action)}</span></td><td class="muted">${esc(l.detail || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">還沒有紀錄</td></tr>'}</table>`;
 }
 
 // ---------- AI 面板 ----------
@@ -807,9 +902,9 @@ function showAuth(setup) {
 async function boot() {
   const st = await api('auth/state');
   if (!st.user) return showAuth(st.setup_needed);
-  S.user = st.user; S.role = st.user.role;
+  S.user = st.user; S.role = st.user.role; S.isAdmin = !!st.user.is_admin;
   $('#auth').hidden = true; $('#layout').hidden = false; $('#usermenu').hidden = false;
-  $('#user-btn').textContent = `${st.user.name}（${st.user.role === 'manager' ? '店長' : '店員'}）▾`;
+  $('#user-btn').textContent = `${st.user.name}（${st.user.role_label || '沒有角色'}）▾`;
   await refresh(); render();
 }
 
@@ -878,28 +973,33 @@ function renderPw() {
 }
 
 async function adminUsers() {
-  const list = await api('users');
-  const RL = { clerk: '店員', manager: '店長' };
-  $('#admin-body').innerHTML = `<p class="muted">用<strong>手機</strong>當帳號，<strong>初始密碼是手機後六碼</strong>（例如 0912345678 的初始密碼是 345678）。上課用，不強制改密碼；想改的人可以在右上角自己改。</p>
-    <table><tr><th>名稱</th><th>手機（帳號）</th><th>角色</th><th>狀態</th><th></th></tr>
+  const [list, ov] = await Promise.all([api('users'), api('access/overview')]);
+  const roleOpts = (sel) => `<option value="">（沿用部門預設角色）</option>${ov.roles.map((r) => `<option value="${r.name}" ${sel === r.name ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}`;
+  const deptOpts = (sel) => `<option value="">（無部門）</option>${ov.departments.map((d) => `<option value="${d.name}" ${sel === d.name ? 'selected' : ''}>${esc(d.label)}</option>`).join('')}`;
+  $('#admin-body').innerHTML = `<p class="muted">用<strong>手機</strong>當帳號，<strong>初始密碼是手機後六碼</strong>（例如 0912345678 的初始密碼是 345678）。上課用，不強制改密碼；想改的人可以在右上角自己改。<br>有效角色＝<strong>個人角色 &gt; 部門預設角色 &gt; 無角色</strong>；兩個都沒有的人登入後什麼都不能做。</p>
+    <table><tr><th>名稱</th><th>手機（帳號）</th><th>部門</th><th>個人角色</th><th>有效角色</th><th>狀態</th><th></th></tr>
     ${list.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.phone)}</td>
-      <td><select data-u="${u.id}" data-k="role">${['clerk', 'manager'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${RL[r]}</option>`).join('')}</select></td>
+      <td><select data-u="${u.id}" data-k="department">${deptOpts(u.department || '')}</select></td>
+      <td><select data-u="${u.id}" data-k="role">${roleOpts(u.role || '')}</select></td>
+      <td><span class="tag">${esc(u.effective_label)}</span><div class="muted">${esc(u.source)}</div></td>
       <td><input type="checkbox" data-u="${u.id}" data-k="active" ${u.disabled ? '' : 'checked'}> ${u.disabled ? '<span class="tag off">已停用</span>' : '啟用'}</td>
       <td><button class="btn ghost" data-pw="${u.id}">重設為手機後六碼</button></td></tr>`).join('')}</table>
     <div class="form"><h3>新增使用者</h3>
       <div class="row"><label class="l">名稱</label><input id="nu-name"></div>
       <div class="row"><label class="l">手機</label><input id="nu-phone" inputmode="tel" placeholder="0912345678"></div>
-      <div class="row"><label class="l">角色</label><select id="nu-role"><option value="clerk">店員</option><option value="manager">店長</option></select></div>
-      <div class="muted">初始密碼＝手機後六碼</div>
+      <div class="row"><label class="l">部門</label><select id="nu-dept">${deptOpts('store')}</select></div>
+      <div class="row"><label class="l">個人角色</label><select id="nu-role">${roleOpts('')}</select></div>
+      <div class="muted">初始密碼＝手機後六碼。個人角色留空就用部門的預設角色。</div>
       <button class="btn" id="nu-add">新增</button></div>`;
   document.querySelectorAll('[data-u]').forEach((el) => (el.onchange = () => {
-    const body = el.dataset.k === 'role' ? { role: el.value } : { disabled: !el.checked };
+    const k = el.dataset.k;
+    const body = k === 'active' ? { disabled: !el.checked } : { [k]: el.value };
     adminAct(() => api('users/' + el.dataset.u, 'PUT', body), '使用者已更新');
   }));
   document.querySelectorAll('[data-pw]').forEach((b) => (b.onclick = () => {
     if (confirm('把這位使用者的密碼重設為手機後六碼？')) adminAct(() => api('users/' + b.dataset.pw, 'PUT', { reset_password: true }), '已重設為手機後六碼');
   }));
-  $('#nu-add').onclick = () => adminAct(() => api('users', 'POST', { name: $('#nu-name').value, phone: $('#nu-phone').value, role: $('#nu-role').value }), '使用者已新增，初始密碼是手機後六碼');
+  $('#nu-add').onclick = () => adminAct(() => api('users', 'POST', { name: $('#nu-name').value, phone: $('#nu-phone').value, department: $('#nu-dept').value, role: $('#nu-role').value }), '使用者已新增，初始密碼是手機後六碼');
 }
 
 boot().catch((e) => { $('#main').innerHTML = `<div class="errors">${errList(e).join('、')}。資料庫是不是還沒建立？請照 README 執行 db:local。</div>`; $('#layout').hidden = false; });

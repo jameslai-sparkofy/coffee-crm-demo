@@ -1,5 +1,5 @@
 import {
-  FIELD_TYPES, RULE_KINDS, applyRules, canGroup, fieldsOf, findReferences, readableFields, stripRecord,
+  FIELD_TYPES, RULE_KINDS, SCOPES, SCOPE_LABEL, applyRules, canGroup, canObject, fieldsOf, findReferences, isAdminRole, objectPerm, readableFields, rowInScope, stripRecord, writableFields,
 } from './engine.js';
 import { checkPassword, hashPassword, lastSix, normPhone, randomHex, sha256Hex, validPhone, verifyPassword } from './auth.js';
 import { handleRpc } from './mcp.js';
@@ -24,26 +24,90 @@ async function all(env, sql, ...args) {
 }
 
 async function loadMeta(env) {
-  const [objects, fields, rules, perms, layouts] = await Promise.all([
+  const [objects, fields, rules, rawPerms, layouts, roles, departments, objectPerms] = await Promise.all([
     all(env, 'SELECT * FROM objects'),
     all(env, 'SELECT * FROM fields WHERE enabled = 1 ORDER BY object, sort, id'),
     all(env, 'SELECT * FROM rules ORDER BY id'),
     all(env, 'SELECT * FROM role_perms'),
     all(env, 'SELECT * FROM layouts'),
+    all(env, 'SELECT * FROM roles ORDER BY builtin DESC, name'),
+    all(env, 'SELECT * FROM departments ORDER BY name'),
+    all(env, 'SELECT * FROM object_perms'),
   ]);
+  // 管理者角色一律所有欄位組可讀可改（欄位組編號 0 到 5）
+  const adminRoles = roles.filter((r) => r.is_admin).map((r) => r.name);
+  const perms = rawPerms.filter((p) => !adminRoles.includes(p.role));
+  for (const r of adminRoles) for (let g = 0; g <= 5; g++) perms.push({ role: r, perm_group: g, can_read: 1, can_write: 1 });
   return {
     objects,
     fields: fields.map((f) => ({ ...f, options: parse(f.options, f.type === 'table' ? [] : []) })),
     rules: rules.map((r) => ({ ...r, config: parse(r.config, {}) })),
-    perms,
+    perms, roles, departments, objectPerms,
     layouts: Object.fromEntries(layouts.map((l) => [l.object, parse(l.config, null)])),
   };
 }
 
 const toRow = (r) => ({ ...r, data: parse(r.data, {}) });
 
-const requireManager = (role) => {
-  if (role !== 'manager') throw new HttpError(403, '只有店長能做這件事');
+const requireAdmin = (who) => {
+  if (!who.isAdmin) throw new HttpError(403, '只有管理者角色能做這件事');
+};
+
+async function audit(env, actor, action, detail) {
+  await env.DB.prepare('INSERT INTO audit_log (at,actor,action,detail) VALUES (?,?,?,?)')
+    .bind(now(), actor, action, typeof detail === 'string' ? detail : JSON.stringify(detail)).run();
+}
+// 被權限擋下來也留紀錄：這是「誰在試不該試的事」的線索
+async function deny(env, who, action, message) {
+  await audit(env, who.phone, 'denied', `${action}：${message}`);
+  throw new HttpError(403, message, [message]);
+}
+
+// 把登入者換成「有效身分」：個人角色 > 部門預設角色 > 無角色（沒有任何權限）
+function effectiveRole(meta, user) {
+  const dept = meta.departments.find((d) => d.name === user.department) || null;
+  if (user.role && meta.roles.some((r) => r.name === user.role)) return { role: user.role, source: '個人角色', dept };
+  if (dept && dept.default_role && meta.roles.some((r) => r.name === dept.default_role)) return { role: dept.default_role, source: `部門「${dept.label}」的預設角色`, dept };
+  return { role: '', source: '無（沒有角色，等於沒有任何權限）', dept };
+}
+
+// 改動後還有沒有「啟用中、有效角色是管理者」的人？沒有就拒絕（不然沒人能進後台改回來）
+async function assertAdminRemains(env, meta, changeUser) {
+  const users = await all(env, 'SELECT id, department, role, disabled FROM users');
+  const left = users.map((u) => (changeUser && changeUser.id === u.id ? { ...u, ...changeUser } : u))
+    .filter((u) => !u.disabled && isAdminRole(meta, effectiveRole(meta, u).role));
+  if (!left.length) throw new HttpError(400, '這樣改完就沒有任何管理者了，不然沒人能管系統', ['這樣改完就沒有任何管理者了']);
+}
+
+async function resolveWho(env, meta, user) {
+  const { role, source, dept } = effectiveRole(meta, user);
+  const users = await all(env, 'SELECT phone, department FROM users');
+  const subordinates = new Set(); const departmentMembers = new Set();
+  const managed = meta.departments.filter((d) => d.manager_phone === user.phone).map((d) => d.name);
+  for (const u of users) {
+    if (managed.includes(u.department)) subordinates.add(u.phone);
+    if (user.department && u.department === user.department) departmentMembers.add(u.phone);
+  }
+  return {
+    id: user.id, phone: user.phone, name: user.name, department: user.department || '', departmentLabel: dept ? dept.label : '',
+    role, roleLabel: (meta.roles.find((r) => r.name === role) || {}).label || '', roleSource: source,
+    isAdmin: isAdminRole(meta, role), subordinates, departmentMembers,
+  };
+}
+const publicWho = (who) => ({
+  id: who.id, phone: who.phone, name: who.name, role: who.role, role_label: who.roleLabel, role_source: who.roleSource,
+  department: who.department, department_label: who.departmentLabel, is_admin: who.isAdmin,
+});
+
+// 這個人看得到的資料列（已過物件讀取權限與資料範圍）；沒有讀取權限回 null
+function visibleRows(meta, who, object, rows) {
+  const perm = objectPerm(meta, who.role, object);
+  if (!perm.read) return null;
+  return rows.filter((r) => r.object === object && rowInScope(perm.scope, r.created_by, who));
+}
+const canSee = (meta, who) => (row) => {
+  const perm = objectPerm(meta, who.role, row.object);
+  return perm.read && rowInScope(perm.scope, row.created_by, who);
 };
 
 const SESSION_DAYS = 14;
@@ -57,7 +121,7 @@ async function userBySession(env, req) {
   const sid = readCookie(req, 'sid');
   if (!sid) return null;
   return env.DB.prepare(
-    `SELECT u.id, u.phone, u.name, u.role, u.must_change FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.id, u.phone, u.name, u.role, u.department, u.must_change FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
   ).bind(await sha256Hex(sid), now()).first();
 }
@@ -67,7 +131,7 @@ async function userByKey(env, req) {
   if (!m) return null;
   const h = await sha256Hex(m[1]);
   const row = await env.DB.prepare(
-    `SELECT k.id AS key_id, u.id, u.phone, u.name, u.role FROM api_keys k JOIN users u ON u.id = k.user_id
+    `SELECT k.id AS key_id, u.id, u.phone, u.name, u.role, u.department FROM api_keys k JOIN users u ON u.id = k.user_id
      WHERE k.key_hash = ? AND k.revoked = 0 AND u.disabled = 0`,
   ).bind(h).first();
   if (row) await env.DB.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').bind(now(), row.key_id).run();
@@ -108,12 +172,15 @@ async function route(req, env, url) {
     const count = (await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first()).n;
     if (parts[1] === 'state' && method === 'GET') {
       const user = await userBySession(env, req);
-      return json({ setup_needed: count === 0, user: user || null });
+      if (!user) return json({ setup_needed: count === 0, user: null });
+      const meta = await loadMeta(env);
+      const who = await resolveWho(env, meta, user);
+      return json({ setup_needed: false, user: { ...publicWho(who), must_change: user.must_change, perms: permsFor(meta, who) } });
     }
     if (!sameOrigin(req, url)) throw new HttpError(403, '來源不正確');
     if (parts[1] === 'setup' && method === 'POST') {
       if (count > 0) throw new HttpError(409, '已經建立過帳號了');
-      const id = await createUser(env, { ...body, role: 'manager' });
+      const id = await createUser(env, { ...body, role: 'manager', department: 'hq' });
       return json({ ok: true }, 201, { 'set-cookie': await startSession(env, id, secure) });
     }
     if (parts[1] === 'login' && method === 'POST') {
@@ -145,35 +212,35 @@ async function route(req, env, url) {
   if (!user) throw new HttpError(401, '請先登入');
   if (method !== 'GET' && !sameOrigin(req, url)) throw new HttpError(403, '來源不正確');
   const meta = await loadMeta(env);
-  const role = user.role;
-  if (!meta.perms.some((p) => p.role === role)) throw new HttpError(403, `角色「${role}」沒有任何權限設定`);
+  const who = await resolveWho(env, meta, user);
+  const role = who.role;
   const actor = user.phone;
 
   if (parts[0] === 'meta' && method === 'GET') {
-    const visible = meta.fields.map((f) => ({
+    // 只送出這個人讀得到的物件與欄位；沒有讀取權限的物件連名字都不給
+    const objects = meta.objects.filter((o) => canObject(meta, role, o.name, 'read'));
+    const names = new Set(objects.map((o) => o.name));
+    const visible = meta.fields.filter((f) => names.has(f.object)).map((f) => ({
       ...f,
       readable: canGroup(meta.perms, role, f.perm_group, 'read'),
       writable: !f.readonly && canGroup(meta.perms, role, f.perm_group, 'write'),
     }));
-    return json({ user, role, objects: meta.objects, fields: visible, rules: meta.rules, perms: meta.perms, layouts: meta.layouts });
+    // 管理者要在後台看到全部物件（含已設定的布局），其他人只看自己的
+    const layouts = who.isAdmin ? meta.layouts : Object.fromEntries(Object.entries(meta.layouts).filter(([k]) => names.has(k)));
+    return json({
+      user: publicWho(who), role, is_admin: who.isAdmin, objects, fields: visible,
+      rules: meta.rules.filter((r) => names.has(r.object)), layouts, perms: permsFor(meta, who),
+    });
   }
 
-  if (parts[0] === 'records') return records(env, meta, role, actor, parts, method, body);
-  if (parts[0] === 'objects') return adminObjects(env, actor, role, parts, method, body);
-  if (parts[0] === 'layouts') return adminLayouts(env, meta, actor, role, parts, method, body);
-  if (parts[0] === 'fields') return adminFields(env, actor, role, parts, method, body);
-  if (parts[0] === 'rules') return adminRules(env, actor, role, parts, method, body);
-  if (parts[0] === 'role_perms' && method === 'PUT') {
-    requireManager(role);
-    const { role: target, perm_group, can_read, can_write } = body;
-    if (target === 'manager' && perm_group === 0) throw new HttpError(400, '店長的基本組權限不能關閉，不然沒人能管系統');
-    await env.DB.prepare(
-      'INSERT INTO role_perms (role,perm_group,can_read,can_write) VALUES (?,?,?,?) ON CONFLICT(role,perm_group) DO UPDATE SET can_read=excluded.can_read, can_write=excluded.can_write',
-    ).bind(target, Number(perm_group), can_read ? 1 : 0, can_write ? 1 : 0).run();
-    return json({ ok: true });
-  }
-  if (parts[0] === 'ai') return ai(env, meta, role, parts[1], body);
-  if (parts[0] === 'users') return adminUsers(env, user, parts, method, body);
+  if (parts[0] === 'records') return records(env, meta, who, parts, method, body);
+  if (parts[0] === 'objects') return adminObjects(env, actor, who, parts, method, body);
+  if (parts[0] === 'layouts') return adminLayouts(env, meta, actor, who, parts, method, body);
+  if (parts[0] === 'fields') return adminFields(env, actor, who, parts, method, body);
+  if (parts[0] === 'rules') return adminRules(env, actor, who, parts, method, body);
+  if (parts[0] === 'access') return access(env, meta, who, parts, method, body);
+  if (parts[0] === 'ai') return ai(env, meta, who, parts[1], body);
+  if (parts[0] === 'users') return adminUsers(env, meta, who, parts, method, body);
   if (parts[0] === 'me') return me(env, user, parts, method, body, url);
 
   throw new HttpError(404, '找不到這個 API');
@@ -185,12 +252,18 @@ function sameOrigin(req, url) {
   return !!o && o === url.origin;
 }
 
-async function createUser(env, { phone, name, password, role }) {
+async function createUser(env, { phone, name, password, role, department }, meta) {
   const ph = normPhone(phone);
   const errors = [];
   if (!validPhone(ph)) errors.push('手機格式不正確（8 到 15 位數字）');
   if (!String(name || '').trim()) errors.push('名稱必填');
-  if (!['clerk', 'manager'].includes(role)) errors.push('角色只能是店員或店長');
+  role = role || '';
+  department = department || '';
+  if (meta) {
+    if (role && !meta.roles.some((r) => r.name === role)) errors.push('沒有這個角色');
+    if (department && !meta.departments.some((d) => d.name === department)) errors.push('沒有這個部門');
+    if (!role && !department) errors.push('要選個人角色或部門（兩個都沒有＝沒有任何權限）');
+  }
   // 沒給密碼＝初始密碼是手機後六碼（上課用，不強制改）
   const initial = !password;
   if (!initial) { const pwErr = checkPassword(password); if (pwErr) errors.push(pwErr); }
@@ -199,37 +272,48 @@ async function createUser(env, { phone, name, password, role }) {
     throw new HttpError(422, '帳號資料有問題', ['這個手機已經有帳號了']);
   }
   const { salt, hash } = await hashPassword(initial ? lastSix(ph) : password);
-  const r = await env.DB.prepare('INSERT INTO users (phone,name,role,pw_salt,pw_hash,must_change,created_at) VALUES (?,?,?,?,?,?,?)')
-    .bind(ph, String(name).trim(), role, salt, hash, 0, now()).run();
+  const r = await env.DB.prepare('INSERT INTO users (phone,name,role,department,pw_salt,pw_hash,must_change,created_at) VALUES (?,?,?,?,?,?,?,?)')
+    .bind(ph, String(name).trim(), role, department, salt, hash, 0, now()).run();
   return r.meta.last_row_id;
 }
 
-async function adminUsers(env, me, parts, method, body) {
-  requireManager(me.role);
+async function adminUsers(env, meta, who, parts, method, body) {
+  requireAdmin(who);
   if (method === 'GET') {
-    return json(await all(env, 'SELECT id,phone,name,role,must_change,disabled,created_at FROM users ORDER BY id'));
+    const rows = await all(env, 'SELECT id,phone,name,role,department,must_change,disabled,created_at FROM users ORDER BY id');
+    return json(rows.map((u) => {
+      const e = effectiveRole(meta, u);
+      return { ...u, effective_role: e.role, effective_label: (meta.roles.find((r) => r.name === e.role) || {}).label || '（無）', source: e.source };
+    }));
   }
   if (method === 'POST') {
     // 後台建立的帳號一律用初始密碼（手機後六碼），不接受自訂密碼
-    await createUser(env, { phone: body.phone, name: body.name, role: body.role });
+    await createUser(env, { phone: body.phone, name: body.name, role: body.role, department: body.department }, meta);
+    await audit(env, who.phone, 'user.create', { phone: normPhone(body.phone), role: body.role || '', department: body.department || '' });
     return json({ ok: true, note: '初始密碼是手機後六碼。' }, 201);
   }
   if (method === 'PUT') {
     const id = Number(parts[1]);
     const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
     if (!u) throw new HttpError(404, '找不到這個使用者');
-    const role = body.role ?? u.role;
+    const role = body.role === undefined ? u.role : body.role || '';
+    const department = body.department === undefined ? u.department || '' : body.department || '';
     const disabled = body.disabled === undefined ? u.disabled : body.disabled ? 1 : 0;
-    if (!['clerk', 'manager'].includes(role)) throw new HttpError(422, '角色不正確', ['角色只能是店員或店長']);
-    if (id === me.id && (role !== 'manager' || disabled)) throw new HttpError(400, '不能把自己降級或停用，不然可能沒人能管系統');
+    if (role && !meta.roles.some((r) => r.name === role)) throw new HttpError(422, '角色不正確', ['沒有這個角色']);
+    if (department && !meta.departments.some((d) => d.name === department)) throw new HttpError(422, '部門不正確', ['沒有這個部門']);
+    await assertAdminRemains(env, meta, { id, role, department, disabled });
+    if (id === who.id && disabled) throw new HttpError(400, '不能停用自己');
     let { pw_salt: salt, pw_hash: hash, must_change: mc } = u;
     if (body.reset_password) {
       ({ salt, hash } = await hashPassword(lastSix(u.phone)));
       mc = 0;
     }
-    await env.DB.prepare('UPDATE users SET role=?, disabled=?, pw_salt=?, pw_hash=?, must_change=? WHERE id=?').bind(role, disabled, salt, hash, mc, id).run();
+    await env.DB.prepare('UPDATE users SET role=?, department=?, disabled=?, pw_salt=?, pw_hash=?, must_change=? WHERE id=?').bind(role, department, disabled, salt, hash, mc, id).run();
     if (disabled || body.reset_password) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
     if (disabled) await env.DB.prepare('UPDATE api_keys SET revoked = 1 WHERE user_id = ?').bind(id).run();
+    if (role !== (u.role || '') || department !== (u.department || '') || disabled !== u.disabled) {
+      await audit(env, who.phone, 'user.update', { phone: u.phone, role: [u.role || '', role], department: [u.department || '', department], disabled: [u.disabled, disabled] });
+    }
     return json({ ok: true });
   }
   throw new HttpError(405, '不支援的方法');
@@ -275,8 +359,9 @@ async function mcpRoute(req, env) {
   const user = await userByKey(env, req);
   if (!user) return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: '金鑰不正確或已撤銷' } }, 401, { 'www-authenticate': 'Bearer' });
   const meta = await loadMeta(env);
-  if (!meta.perms.some((p) => p.role === user.role)) return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: '這個角色沒有任何權限' } }, 403);
-  const ctx = { call: (name, args) => mcpTool(env, meta, user, name, args) };
+  const who = await resolveWho(env, meta, user);
+  if (!who.role) return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: '這個帳號沒有任何角色，沒有權限' } }, 403);
+  const ctx = { call: (name, args) => mcpTool(env, meta, who, name, args) };
   const msg = await req.json().catch(() => null);
   if (Array.isArray(msg)) {
     const out = (await Promise.all(msg.map((m) => handleRpc(m, ctx)))).filter(Boolean);
@@ -286,79 +371,109 @@ async function mcpRoute(req, env) {
   return out ? json(out) : new Response(null, { status: 202 });
 }
 
-async function mcpTool(env, meta, user, name, args) {
-  const role = user.role;
+async function mcpTool(env, meta, who, name, args) {
+  const role = who.role;
   const check = (object) => {
     if (!meta.objects.some((o) => o.name === object)) throw new HttpError(404, `沒有這個物件：${object}`);
   };
   if (name === 'describe_schema') {
     return {
-      你的角色: role,
-      物件: meta.objects.map((o) => ({
-        代號: o.name, 名稱: o.label, 種類: o.kind,
-        欄位: fieldsOf(meta, o.name).filter((f) => canGroup(meta.perms, role, f.perm_group, 'read')).map((f) => ({
-          API名稱: f.name, 名稱: f.label, 類型: f.type, 必填: !!f.required,
-          可以改: !f.readonly && canGroup(meta.perms, role, f.perm_group, 'write'),
-          ...(f.type === 'select' ? { 選項: f.options } : {}),
-          ...(f.type === 'link' ? { 連到: f.link_to } : {}),
-          ...(f.type === 'table' ? { 子表欄位: f.options.map((c) => ({ API名稱: c.name, 名稱: c.label, 類型: c.type, ...(c.link_to ? { 連到: c.link_to } : {}) })) } : {}),
-        })),
-        規則: meta.rules.filter((r) => r.object === o.name && r.enabled).map((r) => r.label),
-      })),
+      你的角色: who.roleLabel, 角色來源: who.roleSource,
+      物件: meta.objects.filter((o) => canObject(meta, role, o.name, 'read')).map((o) => {
+        const perm = objectPerm(meta, role, o.name);
+        return {
+          代號: o.name, 名稱: o.label, 種類: o.kind,
+          你能做: [perm.read && '讀', perm.create && '新增', perm.write && '修改', perm.delete && '刪除'].filter(Boolean),
+          資料範圍: SCOPE_LABEL[perm.scope],
+          欄位: fieldsOf(meta, o.name).filter((f) => canGroup(meta.perms, role, f.perm_group, 'read')).map((f) => ({
+            API名稱: f.name, 名稱: f.label, 類型: f.type, 必填: !!f.required,
+            可以改: !f.readonly && canGroup(meta.perms, role, f.perm_group, 'write'),
+            ...(f.type === 'select' ? { 選項: f.options } : {}),
+            ...(f.type === 'link' ? { 連到: f.link_to } : {}),
+            ...(f.type === 'table' ? { 子表欄位: f.options.map((c) => ({ API名稱: c.name, 名稱: c.label, 類型: c.type, ...(c.link_to ? { 連到: c.link_to } : {}) })) } : {}),
+          })),
+          規則: meta.rules.filter((r) => r.object === o.name && r.enabled).map((r) => r.label),
+        };
+      }),
     };
   }
-  const rows = (await all(env, 'SELECT * FROM records')).map(toRow);
   if (name === 'list_records') {
     check(args.object);
     const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 200);
-    const list = rows.filter((r) => r.object === args.object).sort((a, b) => b.id - a.id).slice(0, limit);
+    const list = (await listFor(env, meta, who, args.object, 'mcp list')).slice(0, limit);
+    const rows = await visibleAll(env, meta, who);
     return Promise.all(list.map((r) => describe(meta, rows, args.object, r, role)));
   }
   if (name === 'get_record') {
     check(args.object);
-    const row = rows.find((r) => r.object === args.object && r.id === Number(args.id));
-    if (!row) throw new HttpError(404, '找不到這筆資料');
-    return describe(meta, rows, args.object, row, role);
+    const row = await getFor(env, meta, who, args.object, Number(args.id));
+    return describe(meta, await visibleAll(env, meta, who), args.object, row, role);
   }
   if (name === 'create_record' || name === 'update_record') {
     check(args.object);
     const id = name === 'update_record' ? Number(args.id) : null;
-    const saved = await saveRecord(env, meta, role, user.phone, args.object, id, args.data || {});
+    const saved = await writeFor(env, meta, who, args.object, id, args.data || {});
     return { 已儲存: true, id: saved.id };
   }
   throw new HttpError(404, `沒有這個工具：${name}`);
 }
 
-async function records(env, meta, role, actor, parts, method, body) {
+// 權限的唯一入口：網頁、手機 EMP、MCP、AI 都走這幾個函式，不各寫一套
+async function loadRows(env) {
+  return (await all(env, 'SELECT * FROM records')).map(toRow);
+}
+
+async function listFor(env, meta, who, object, action = 'list') {
+  if (!canObject(meta, who.role, object, 'read')) await deny(env, who, `${action} ${object}`, '你沒有讀取這個物件的權限');
+  const perm = objectPerm(meta, who.role, object);
+  return (await all(env, 'SELECT * FROM records WHERE object = ? ORDER BY id DESC', object)).map(toRow)
+    .filter((r) => rowInScope(perm.scope, r.created_by, who));
+}
+
+async function getFor(env, meta, who, object, id) {
+  // 先查物件層級，再找資料：沒有權限的人，連「這筆存不存在」都問不出來
+  if (!canObject(meta, who.role, object, 'read')) await deny(env, who, `read ${object} #${id}`, '你沒有權限看這筆資料');
+  const row = await one(env, object, id);
+  if (!rowInScope(objectPerm(meta, who.role, object).scope, row.created_by, who)) await deny(env, who, `read ${object} #${id}`, '你沒有權限看這筆資料');
+  return row;
+}
+
+async function deleteFor(env, meta, who, object, id) {
+  const perm = objectPerm(meta, who.role, object);
+  if (!perm.delete) await deny(env, who, `delete ${object} #${id}`, '你沒有刪除這筆資料的權限');
+  const row = await one(env, object, id);
+  if (!rowInScope(perm.scope, row.created_by, who)) await deny(env, who, `delete ${object} #${id}`, '你沒有刪除這筆資料的權限');
+  const rows = await loadRows(env);
+  const refs = findReferences(meta, object, id, rows);
+  if (refs.length) {
+    throw new HttpError(409, '還有別的資料指向它，不能刪', [`還有 ${refs.length} 筆資料指向這一筆，要先處理它們。`]);
+  }
+  await env.DB.prepare('DELETE FROM records WHERE id = ?').bind(id).run();
+}
+
+async function writeFor(env, meta, who, object, id, body) {
+  const perm = objectPerm(meta, who.role, object);
+  if (!id) {
+    if (!perm.create) await deny(env, who, `create ${object}`, '你沒有新增這個物件的權限');
+  } else {
+    if (!perm.write) await deny(env, who, `update ${object} #${id}`, '你沒有修改這筆資料的權限');
+    const row = await one(env, object, id);
+    if (!rowInScope(perm.scope, row.created_by, who)) await deny(env, who, `update ${object} #${id}`, '你沒有修改這筆資料的權限');
+  }
+  return saveRecord(env, meta, who.role, who.phone, object, id, body);
+}
+
+async function records(env, meta, who, parts, method, body) {
   const object = parts[1];
   if (!meta.objects.some((o) => o.name === object)) throw new HttpError(404, `沒有這個物件：${object}`);
   const id = parts[2] ? Number(parts[2]) : null;
+  const role = who.role;
 
-  if (method === 'GET' && !id) {
-    const rows = (await all(env, 'SELECT * FROM records WHERE object = ? ORDER BY id DESC', object)).map(toRow);
-    return json(rows.map((r) => stripRecord(meta, object, r, role)));
-  }
-  if (method === 'GET' && id) {
-    const row = await one(env, object, id);
-    return json(stripRecord(meta, object, row, role));
-  }
-
-  if (method === 'DELETE') {
-    requireManager(role);
-    await one(env, object, id);
-    const rows = (await all(env, 'SELECT * FROM records')).map(toRow);
-    const refs = findReferences(meta, object, id, rows);
-    if (refs.length) {
-      throw new HttpError(409, '還有別的資料指向它，不能刪', [
-        `還有 ${refs.length} 筆資料指向這一筆（${refs.slice(0, 3).map((r) => `${r.object} #${r.id}`).join('、')}${refs.length > 3 ? '…' : ''}），要先處理它們。`,
-      ]);
-    }
-    await env.DB.prepare('DELETE FROM records WHERE id = ?').bind(id).run();
-    return json({ ok: true });
-  }
-
+  if (method === 'GET' && !id) return json((await listFor(env, meta, who, object)).map((r) => stripRecord(meta, object, r, role)));
+  if (method === 'GET' && id) return json(stripRecord(meta, object, await getFor(env, meta, who, object, id), role));
+  if (method === 'DELETE') { await deleteFor(env, meta, who, object, id); return json({ ok: true }); }
   if (method === 'POST' || method === 'PUT') {
-    const saved = await saveRecord(env, meta, role, actor, object, method === 'PUT' ? id : null, body);
+    const saved = await writeFor(env, meta, who, object, method === 'PUT' ? id : null, body);
     return json({ id: saved.id }, method === 'POST' ? 201 : 200);
   }
   throw new HttpError(405, '不支援的方法');
@@ -392,8 +507,8 @@ async function one(env, object, id) {
   return toRow(row);
 }
 
-async function adminFields(env, actor, role, parts, method, body) {
-  requireManager(role);
+async function adminFields(env, actor, who, parts, method, body) {
+  requireAdmin(who);
   if (method === 'POST') {
     const { object, name, label, type, link_to, perm_group = 0, required = false } = body;
     const errors = [];
@@ -453,8 +568,8 @@ async function adminFields(env, actor, role, parts, method, body) {
   throw new HttpError(405, '不支援的方法');
 }
 
-async function adminObjects(env, actor, role, parts, method, body) {
-  requireManager(role);
+async function adminObjects(env, actor, who, parts, method, body) {
+  requireAdmin(who);
   if (method === 'POST') {
     const { name, label, kind = '主檔', description = '' } = body;
     const errors = [];
@@ -479,8 +594,8 @@ async function adminObjects(env, actor, role, parts, method, body) {
 }
 
 // 布局只管呈現（分組、順序、欄數、隱藏）。顯示與必填的條件在「主要分類／布局規則」。
-async function adminLayouts(env, meta, actor, role, parts, method, body) {
-  requireManager(role);
+async function adminLayouts(env, meta, actor, who, parts, method, body) {
+  requireAdmin(who);
   if (method !== 'PUT') throw new HttpError(405, '不支援的方法');
   const object = parts[1];
   if (!meta.objects.some((o) => o.name === object)) throw new HttpError(404, '找不到這個物件');
@@ -514,8 +629,8 @@ async function adminLayouts(env, meta, actor, role, parts, method, body) {
   return json({ ok: true });
 }
 
-async function adminRules(env, actor, role, parts, method, body) {
-  requireManager(role);
+async function adminRules(env, actor, who, parts, method, body) {
+  requireAdmin(who);
   if (method === 'POST') {
     const { object, kind, label, config } = body;
     if (!RULE_KINDS.includes(kind)) throw new HttpError(422, '規則種類不正確', [`規則種類要是：${RULE_KINDS.join('、')}`]);
@@ -551,6 +666,11 @@ async function labelOf(meta, rows, object, id) {
   return row.data.name ? `${row.data.name}${row.data.size ? `（${row.data.size}）` : ''}` : `#${id}`;
 }
 
+// 這個人看得到的所有資料列（AI 與 MCP 用來把連結換成名字，看不到的物件不會洩漏名字）
+async function visibleAll(env, meta, who) {
+  return (await loadRows(env)).filter(canSee(meta, who));
+}
+
 // 把一筆資料轉成角色看得到的文字（連結換成名字），給 AI 當上下文
 async function describe(meta, rows, object, row, role) {
   const s = stripRecord(meta, object, row, role);
@@ -570,12 +690,13 @@ async function describe(meta, rows, object, row, role) {
   return out;
 }
 
-async function ai(env, meta, role, action, body) {
-  const rows = (await all(env, 'SELECT * FROM records')).map(toRow);
+async function ai(env, meta, who, action, body) {
+  const role = who.role;
+  const rows = await visibleAll(env, meta, who);
   if (action === 'ask') {
     const { object, id, question } = body;
     if (!question) throw new HttpError(422, '請輸入問題', ['請輸入問題']);
-    const context = { 角色: role === 'manager' ? '店長' : '店員' };
+    const context = { 角色: who.roleLabel || '（沒有角色）', 資料範圍說明: '只能看到使用者權限內的資料，沒有的就說看不到或不知道' };
     if (object && id) {
       const row = rows.find((r) => r.object === object && r.id === Number(id));
       if (row) {
@@ -627,4 +748,193 @@ async function ai(env, meta, role, action, body) {
     });
   }
   throw new HttpError(404, '找不到這個 AI 功能');
+}
+
+
+// 這個人在每個物件上的操作與資料範圍（給前端決定要不要顯示按鈕；真正的檢查永遠在伺服器）
+function permsFor(meta, who) {
+  const out = {};
+  for (const o of meta.objects) {
+    const p = objectPerm(meta, who.role, o.name);
+    out[o.name] = { read: p.read, create: p.create, write: p.write, delete: p.delete, scope: p.scope };
+  }
+  return out;
+}
+
+const SLUG = /^[a-z][a-z0-9_]{1,30}$/;
+
+// 後台：角色、部門、物件權限、欄位組、有效權限、稽核紀錄。全部只有管理者角色能用。
+async function access(env, meta, who, parts, method, body) {
+  requireAdmin(who);
+  const sub = parts[1];
+  const fresh = () => loadMeta(env);
+
+  if (sub === 'overview' && method === 'GET') {
+    const users = await all(env, 'SELECT department, role, disabled FROM users');
+    return json({
+      roles: meta.roles.map((r) => ({ ...r, users: users.filter((u) => u.role === r.name).length })),
+      departments: meta.departments.map((d) => ({ ...d, users: users.filter((u) => u.department === d.name).length })),
+      object_perms: meta.objectPerms,
+      role_perms: (await all(env, 'SELECT * FROM role_perms')),
+      objects: meta.objects.map((o) => ({ name: o.name, label: o.label, kind: o.kind })),
+      scopes: SCOPES.map((k) => ({ key: k, label: SCOPE_LABEL[k] })),
+    });
+  }
+
+  if (sub === 'roles') {
+    if (method === 'POST') {
+      const name = String(body.name || '').trim();
+      const label = String(body.label || '').trim();
+      const errs = [];
+      if (!SLUG.test(name)) errs.push('代號要用小寫英文字母開頭，只能有小寫英文、數字、底線（2 到 31 字）');
+      if (!label) errs.push('名稱必填');
+      if (meta.roles.some((r) => r.name === name)) errs.push('這個代號已經有了');
+      if (errs.length) throw new HttpError(422, '角色資料有問題', errs);
+      await env.DB.prepare('INSERT INTO roles (name,label,description,is_admin,builtin) VALUES (?,?,?,?,0)')
+        .bind(name, label, String(body.description || ''), body.is_admin ? 1 : 0).run();
+      // 新角色預設什麼都沒有（預設拒絕）：欄位組也先全關
+      for (const g of [0, 1]) await env.DB.prepare('INSERT INTO role_perms (role,perm_group,can_read,can_write) VALUES (?,?,0,0)').bind(name, g).run();
+      await audit(env, who.phone, 'role.create', { name, label, is_admin: !!body.is_admin });
+      return json({ ok: true }, 201);
+    }
+    const name = parts[2];
+    const role = meta.roles.find((r) => r.name === name);
+    if (!role) throw new HttpError(404, '找不到這個角色');
+    if (method === 'PUT') {
+      const label = body.label === undefined ? role.label : String(body.label).trim();
+      const is_admin = body.is_admin === undefined ? role.is_admin : body.is_admin ? 1 : 0;
+      if (!label) throw new HttpError(422, '名稱必填', ['名稱必填']);
+      if (role.builtin && role.is_admin && !is_admin) throw new HttpError(400, '內建的管理者角色不能取消管理者身分');
+      if (is_admin !== role.is_admin) {
+        const next = { ...meta, roles: meta.roles.map((r) => (r.name === name ? { ...r, is_admin } : r)) };
+        await assertAdminRemains(env, next, null);
+      }
+      await env.DB.prepare('UPDATE roles SET label=?, description=?, is_admin=? WHERE name=?')
+        .bind(label, body.description === undefined ? role.description : String(body.description), is_admin, name).run();
+      await audit(env, who.phone, 'role.update', { name, label: [role.label, label], is_admin: [role.is_admin, is_admin] });
+      return json({ ok: true });
+    }
+    if (method === 'DELETE') {
+      if (role.builtin) throw new HttpError(400, '內建角色不能刪');
+      const used = (await all(env, 'SELECT id FROM users WHERE role = ?', name)).length
+        + meta.departments.filter((d) => d.default_role === name).length;
+      if (used) throw new HttpError(409, '還有人或部門在用這個角色', [`還有 ${used} 個使用者／部門在用這個角色，要先改掉。`]);
+      await env.DB.prepare('DELETE FROM roles WHERE name = ?').bind(name).run();
+      await env.DB.prepare('DELETE FROM object_perms WHERE role = ?').bind(name).run();
+      await env.DB.prepare('DELETE FROM role_perms WHERE role = ?').bind(name).run();
+      await audit(env, who.phone, 'role.delete', { name });
+      return json({ ok: true });
+    }
+  }
+
+  if (sub === 'departments') {
+    const validate = async (d) => {
+      const errs = [];
+      if (!String(d.label || '').trim()) errs.push('名稱必填');
+      if (d.default_role && !meta.roles.some((r) => r.name === d.default_role)) errs.push('沒有這個預設角色');
+      if (d.manager_phone) {
+        const ph = normPhone(d.manager_phone);
+        if (!(await env.DB.prepare('SELECT 1 FROM users WHERE phone = ?').bind(ph).first())) errs.push('部門主管要是已經有帳號的人（用手機）');
+      }
+      if (errs.length) throw new HttpError(422, '部門資料有問題', errs);
+    };
+    if (method === 'POST') {
+      const name = String(body.name || '').trim();
+      if (!SLUG.test(name)) throw new HttpError(422, '部門資料有問題', ['代號要用小寫英文字母開頭，只能有小寫英文、數字、底線']);
+      if (meta.departments.some((d) => d.name === name)) throw new HttpError(422, '部門資料有問題', ['這個代號已經有了']);
+      await validate(body);
+      await env.DB.prepare('INSERT INTO departments (name,label,default_role,manager_phone) VALUES (?,?,?,?)')
+        .bind(name, String(body.label).trim(), body.default_role || null, body.manager_phone ? normPhone(body.manager_phone) : null).run();
+      await audit(env, who.phone, 'department.create', { name, label: body.label, default_role: body.default_role || null });
+      return json({ ok: true }, 201);
+    }
+    const name = parts[2];
+    const dept = meta.departments.find((d) => d.name === name);
+    if (!dept) throw new HttpError(404, '找不到這個部門');
+    if (method === 'PUT') {
+      const next = {
+        label: body.label === undefined ? dept.label : String(body.label).trim(),
+        default_role: body.default_role === undefined ? dept.default_role : body.default_role || null,
+        manager_phone: body.manager_phone === undefined ? dept.manager_phone : body.manager_phone ? normPhone(body.manager_phone) : null,
+      };
+      await validate(next);
+      await assertAdminRemains(env, { ...meta, departments: meta.departments.map((d) => (d.name === name ? { ...d, ...next } : d)) }, null);
+      await env.DB.prepare('UPDATE departments SET label=?, default_role=?, manager_phone=? WHERE name=?')
+        .bind(next.label, next.default_role, next.manager_phone, name).run();
+      await audit(env, who.phone, 'department.update', { name, label: [dept.label, next.label], default_role: [dept.default_role, next.default_role], manager_phone: [dept.manager_phone, next.manager_phone] });
+      return json({ ok: true });
+    }
+    if (method === 'DELETE') {
+      const n = (await all(env, 'SELECT id FROM users WHERE department = ?', name)).length;
+      if (n) throw new HttpError(409, '部門裡還有人', [`部門裡還有 ${n} 個使用者，要先把他們移走。`]);
+      await env.DB.prepare('DELETE FROM departments WHERE name = ?').bind(name).run();
+      await audit(env, who.phone, 'department.delete', { name });
+      return json({ ok: true });
+    }
+  }
+
+  if (sub === 'object_perms' && method === 'PUT') {
+    const { role, object } = body;
+    const r = meta.roles.find((x) => x.name === role);
+    if (!r) throw new HttpError(404, '找不到這個角色');
+    if (r.is_admin) throw new HttpError(400, '管理者角色永遠擁有全部權限，不用也不能設定');
+    if (!meta.objects.some((o) => o.name === object)) throw new HttpError(404, '找不到這個物件');
+    const scope = body.scope || 'self';
+    if (!SCOPES.includes(scope)) throw new HttpError(422, '資料範圍不正確', ['資料範圍不正確']);
+    const read = body.can_read ? 1 : 0;
+    const create = body.can_create ? 1 : 0;
+    const write = body.can_write ? 1 : 0;
+    const del = body.can_delete ? 1 : 0;
+    // 沒有讀取權限卻能改，會變成「看不到、卻改得動」：一律要求先能讀
+    const canRead = read || create || write || del ? 1 : 0;
+    const before = meta.objectPerms.find((p) => p.role === role && p.object === object) || null;
+    await env.DB.prepare(
+      `INSERT INTO object_perms (role,object,can_read,can_create,can_write,can_delete,scope) VALUES (?,?,?,?,?,?,?)
+       ON CONFLICT(role,object) DO UPDATE SET can_read=excluded.can_read, can_create=excluded.can_create, can_write=excluded.can_write, can_delete=excluded.can_delete, scope=excluded.scope`,
+    ).bind(role, object, canRead, create, write, del, scope).run();
+    await audit(env, who.phone, 'object_perm.update', { role, object, before, after: { can_read: canRead, can_create: create, can_write: write, can_delete: del, scope } });
+    return json({ ok: true, can_read: canRead });
+  }
+
+  if (sub === 'role_perms' && method === 'PUT') {
+    const { role, perm_group, can_read, can_write } = body;
+    const r = meta.roles.find((x) => x.name === role);
+    if (!r) throw new HttpError(404, '找不到這個角色');
+    if (r.is_admin) throw new HttpError(400, '管理者角色永遠擁有全部欄位，不用也不能設定');
+    const g = Number(perm_group);
+    if (![0, 1].includes(g)) throw new HttpError(422, '欄位組不正確', ['欄位組不正確']);
+    const rd = can_read || can_write ? 1 : 0; // 能改的欄位一定要能讀
+    await env.DB.prepare(
+      'INSERT INTO role_perms (role,perm_group,can_read,can_write) VALUES (?,?,?,?) ON CONFLICT(role,perm_group) DO UPDATE SET can_read=excluded.can_read, can_write=excluded.can_write',
+    ).bind(role, g, rd, can_write ? 1 : 0).run();
+    await audit(env, who.phone, 'field_group_perm.update', { role, perm_group: g, can_read: rd, can_write: can_write ? 1 : 0 });
+    return json({ ok: true });
+  }
+
+  if (sub === 'effective' && method === 'GET') {
+    const uid = Number(parts[2]);
+    const u = await env.DB.prepare('SELECT id, phone, name, role, department FROM users WHERE id = ?').bind(uid).first();
+    if (!u) throw new HttpError(404, '找不到這個使用者');
+    const target = await resolveWho(env, meta, u);
+    const rows = await loadRows(env);
+    return json({
+      user: publicWho(target),
+      subordinates: [...target.subordinates].filter((ph) => ph !== target.phone),
+      objects: meta.objects.map((o) => {
+        const p = objectPerm(meta, target.role, o.name);
+        const total = rows.filter((r) => r.object === o.name).length;
+        const visible = p.read ? rows.filter((r) => r.object === o.name && rowInScope(p.scope, r.created_by, target)).length : 0;
+        return {
+          name: o.name, label: o.label, ...p, scope_label: SCOPE_LABEL[p.scope], total, visible,
+          read_fields: p.read ? readableFields(meta, o.name, target.role).map((f) => f.label) : [],
+          write_fields: p.read ? writableFields(meta, o.name, target.role).map((f) => f.label) : [],
+        };
+      }),
+    });
+  }
+
+  if (sub === 'audit' && method === 'GET') {
+    return json(await all(env, 'SELECT * FROM audit_log ORDER BY id DESC LIMIT 200'));
+  }
+  throw new HttpError(404, '找不到這個 API');
 }

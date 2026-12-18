@@ -139,3 +139,29 @@ test('子表的格子也套用元件驗證（整數、日期）', () => {
   assert.ok(r.errors.some((e) => e.includes('數量')) && r.errors.some((e) => e.includes('日期')), r.errors.join('|'));
   assert.deepEqual(applyRules({ meta: m, object: 't', incoming: { rows: [{ n: 2, d: '2026-01-02' }] }, existing: null, role: 'manager', others: [], linkExists: () => true }).errors, []);
 });
+
+import { objectPerm, rowInScope, canObject } from '../src/engine.js';
+const pm = {
+  roles: [{ name: 'boss', is_admin: 1 }, { name: 'rider', is_admin: 0 }],
+  objectPerms: [{ role: 'rider', object: 'follow_up', can_read: 1, can_create: 1, can_write: 0, can_delete: 0, scope: 'self' }],
+};
+test('物件權限：預設拒絕、管理者全開、未知範圍退回只有自己', () => {
+  assert.equal(canObject(pm, 'rider', 'order', 'read'), false, '沒設定的物件一律不能讀');
+  assert.equal(canObject(pm, 'rider', 'follow_up', 'read'), true);
+  assert.equal(canObject(pm, 'rider', 'follow_up', 'write'), false);
+  assert.equal(canObject(pm, 'boss', 'anything', 'delete'), true);
+  assert.equal(canObject(pm, 'ghost', 'follow_up', 'read'), false, '不存在的角色沒有權限');
+  const bad = { roles: [], objectPerms: [{ role: 'x', object: 'o', can_read: 1, scope: '亂寫' }] };
+  assert.equal(objectPerm(bad, 'x', 'o').scope, 'self');
+});
+test('資料範圍：自己、自己＋下屬、同部門、全部', () => {
+  const who = { phone: '0911', subordinates: new Set(['0922']), departmentMembers: new Set(['0933']) };
+  assert.equal(rowInScope('all', 'seed', who), true);
+  assert.equal(rowInScope('self', '0911', who), true);
+  assert.equal(rowInScope('self', '0922', who), false);
+  assert.equal(rowInScope('self_and_subordinates', '0922', who), true);
+  assert.equal(rowInScope('self_and_subordinates', '0933', who), false);
+  assert.equal(rowInScope('department', '0933', who), true);
+  assert.equal(rowInScope('department', '0922', who), false);
+  assert.equal(rowInScope('self', '', who), false, '沒有建立人的資料（例如示範資料），非全部範圍看不到');
+});
