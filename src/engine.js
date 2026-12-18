@@ -32,7 +32,7 @@ export function writableFields(meta, object, role) {
 
 // 輸出給前端前，拿掉這個角色看不到的欄位
 export function stripRecord(meta, object, row, role) {
-  const out = { id: row.id, updated_at: row.updated_at, updated_by: row.updated_by };
+  const out = { id: row.id, created_at: row.created_at, created_by: row.created_by, updated_at: row.updated_at, updated_by: row.updated_by };
   for (const f of readableFields(meta, object, role)) {
     out[f.name] = row.data[f.name] ?? (f.type === 'table' ? [] : f.type === 'bool' ? false : '');
   }

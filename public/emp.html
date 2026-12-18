@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0F766E">
+<title>小時光 EMP（手機版）</title>
+<link rel="stylesheet" href="emp.css">
+</head>
+<body>
+<div id="app" class="app">
+  <header class="bar" id="bar"><b id="bar-title">小時光</b><span class="sp"></span><span id="bar-user" class="avatar" hidden></span></header>
+  <main id="view"></main>
+  <nav class="tabs" id="tabs" hidden>
+    <button data-t="home"><i>🏠</i>首頁</button>
+    <button data-t="feed"><i>📝</i>跟進</button>
+    <button data-t="customers"><i>👥</i>顧客</button>
+    <button data-t="me"><i>🙂</i>我的</button>
+  </nav>
+  <button class="fab" id="fab" hidden aria-label="新增跟進">＋</button>
+</div>
+<div id="sheet-host"></div>
+<div id="toast" class="toast" hidden></div>
+<script src="emp.js" type="module"></script>
+</body>
+</html>

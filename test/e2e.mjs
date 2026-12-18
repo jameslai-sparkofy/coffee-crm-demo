@@ -59,6 +59,19 @@ check('子表裡的整數格式錯也被擋', (await call('POST', '/api/records/
 const bad = await call('POST', '/api/records/showcase', { name: 'x', email: 'bad', discount: 150, age: 1.5 });
 check('錯的電子郵件／百分比／整數被擋', bad[0] === 422 && bad[1].errors.length >= 3, JSON.stringify(bad[1]));
 
+
+// ---- 跟進記錄 ----
+const fuMeta = (await call('GET', '/api/meta'))[1];
+check('有跟進記錄物件與規則', fuMeta.objects.some((o) => o.name === 'follow_up') && fuMeta.rules.filter((r) => r.object === 'follow_up').length === 2);
+const fus = (await call('GET', '/api/records/follow_up'))[1];
+check('跟進記錄有示範資料且帶記錄人', fus.length === 4 && fus.every((r) => r.created_by));
+check('跟進記錄只能指向存在的顧客', (await call('POST', '/api/records/follow_up', { customer: 9999, content: 'x', kind: '單純記錄' }))[0] === 422);
+check('親自拜訪沒填地點被擋', (await call('POST', '/api/records/follow_up', { customer: 1, content: 'x', kind: '親自拜訪' }))[0] === 422);
+check('緊急沒填下次跟進日被擋', (await call('POST', '/api/records/follow_up', { customer: 1, content: 'x', kind: '單純記錄', importance: '緊急' }))[0] === 422);
+const okFu = await call('POST', '/api/records/follow_up', { customer: 1, content: '手機版寫的', kind: '親自拜訪', location: '門市', lat: '25.03', lng: 121.56, event_time: '2027-01-01T10:00' });
+check('合法的跟進可以新增（定位座標會轉成數字）', okFu[0] === 201);
+check('顧客有跟進時，刪不掉（還有資料指向它）', (await call('DELETE', '/api/records/customer/1'))[0] === 409);
+
 // ---- 主要分類（布局規則）可以改 ----
 const rules = (await call('GET', '/api/meta'))[1].rules;
 const lr = rules.find((r) => r.object === 'order' && r.kind === 'layout');

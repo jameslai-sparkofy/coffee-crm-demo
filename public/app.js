@@ -26,7 +26,9 @@ const objLabel = (n) => (S.meta.objects.find((o) => o.name === n) || { label: n 
 function recLabel(obj, id) {
   const r = (S.cache[obj] || []).find((x) => x.id === Number(id));
   if (!r) return id ? '#' + id : '';
-  return r.name ? r.name + (r.size ? `（${r.size}）` : '') : '#' + r.id;
+  if (r.name) return r.name + (r.size ? `（${r.size}）` : '');
+  if (r.content) return String(r.content).replace(/\s+/g, ' ').slice(0, 14) + (String(r.content).length > 14 ? '…' : '');
+  return '#' + r.id;
 }
 const cellText = (f, v) => {
   if (f.type === 'link') return esc(recLabel(f.link_to, v));
@@ -165,9 +167,32 @@ function renderForm() {
       <button class="btn ghost" id="back">返回</button>
       ${id && S.role === 'manager' ? '<button class="btn danger" id="del">刪除</button>' : ''}
     </div>
+    ${id ? timelineHtml(object, id) : ''}
     ${rec ? `<div class="muted">最後修改：${esc(rec.updated_by)}　${esc(rec.updated_at)}</div>` : ''}
     ${S.role === 'manager' ? `<div class="muted">想改這個畫面的排法？到「後台設定 → 對象管理 → ${esc(objLabel(object))} → 布局」。</div>` : ''}`;
   bindForm();
+  bindTimeline(object, id, data);
+}
+
+// ---------- 跟進時間軸：其他物件（跟進記錄）指向「我」的資料，不用在顧客裡另存一份 ----------
+const FU_ICON = { 單純記錄: '📝', 電話連絡: '📞', LINE: '💬', 親自拜訪: '🚗', 客戶反饋: '📣' };
+function timelineHtml(object, id) {
+  if (!S.meta.objects.some((o) => o.name === 'follow_up') || !['customer', 'order'].includes(object)) return '';
+  const linkField = fieldsOf('follow_up').find((f) => f.type === 'link' && f.link_to === object);
+  if (!linkField) return '';
+  const rows = (S.cache.follow_up || []).filter((r) => Number(r[linkField.name]) === id)
+    .sort((a, b) => String(b.event_time || b.created_at).localeCompare(String(a.event_time || a.created_at)));
+  return `<section class="gcard tl"><h4>跟進時間軸 <small class="muted">（${rows.length} 筆；它們是「跟進記錄」物件，用連結指向這${esc(objLabel(object))}）</small></h4>
+    <button class="btn ghost" id="tl-new">＋ 新增跟進</button>
+    ${rows.map((r) => `<div class="tl-item" data-fu="${r.id}"><span class="tl-ic">${FU_ICON[r.kind] || '📝'}</span><div><div class="tl-h"><b>${esc(r.kind)}</b>${r.event ? ` <span class="tag">${esc(r.event)}</span>` : ''}${r.importance && r.importance !== '一般' ? ` <span class="tag ${r.importance === '緊急' ? 'off' : 'sub'}">${esc(r.importance)}</span>` : ''}<span class="muted"> ${esc(String(r.event_time || r.created_at || '').replace('T', ' ').slice(0, 16))}・${esc(r.created_by || '')}</span></div><div>${esc(r.content)}</div>${r.next_date ? `<div class="muted">下次跟進：${esc(r.next_date)}</div>` : ''}</div></div>`).join('') || '<p class="muted">還沒有跟進記錄。</p>'}</section>`;
+}
+function bindTimeline(object, id, data) {
+  if (!id || !$('#tl-new')) return;
+  $('#tl-new').onclick = () => {
+    const pre = object === 'customer' ? { customer: id } : { order: id, customer: data.customer };
+    S.view = 'follow_up'; openForm('follow_up', null, pre);
+  };
+  document.querySelectorAll('[data-fu]').forEach((el) => (el.onclick = () => { S.view = 'follow_up'; openForm('follow_up', Number(el.dataset.fu)); }));
 }
 
 const inputType = { int: 'number', number: 'number', money: 'number', percent: 'number', duration: 'number', date: 'date', time: 'time', datetime: 'datetime-local', email: 'email', url: 'url' };
@@ -794,7 +819,7 @@ $('#user-btn').onclick = (e) => {
   const pop = $('#user-pop');
   if (!pop.hidden) { pop.hidden = true; return; }
   pop.innerHTML = `<div class="who">${esc(S.user.phone)}</div>
-    <button data-m="mcp">MCP 設定</button><button data-m="pw">修改密碼</button><button data-m="out">登出</button>`;
+    <a class="popl" href="/emp.html">手機版 EMP</a><button data-m="mcp">MCP 設定</button><button data-m="pw">修改密碼</button><button data-m="out">登出</button>`;
   pop.hidden = false;
   pop.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { pop.hidden = true; userAction(b.dataset.m); }));
 };
