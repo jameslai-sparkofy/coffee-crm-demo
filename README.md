@@ -1,5 +1,7 @@
 # 小時光咖啡店 CRM（教學示範）
 
+[12/19 工作坊操作步驟](docs/classroom.md) · 全新安裝共 50 位顧客、16 款飲品、150 張訂單、144 筆點數及 45 筆跟進。已開帳的資料庫不自動補入。
+
 配合「用咖啡店學 ERP 的物件設計」簡報的實作：一個很小的 CRM，跑在 Cloudflare 上（Workers + D1 + Workers AI）。
 它的重點不是功能多，而是讓你親手改改看，感受「物件、欄位、規則、權限放在後台，而不是寫死在程式裡」。
 
@@ -34,19 +36,18 @@
 ## 用 Claude 連這個 CRM（MCP）
 
 1. 登入後點右上角名字 → **MCP 設定** → 建立金鑰（只顯示一次）。
-2. Claude 桌機版：設定 → 連接器 → 新增自訂連接器，網址填 `https://你的網址/mcp`，在 Request headers 加 `Authorization: Bearer ck_...`（細節見 [docs/classroom.md](docs/classroom.md)）。Claude Code 則照畫面上的指令貼進終端機，例如：
-   `claude mcp add --transport http coffee-crm https://你的網址/mcp --header "Authorization: Bearer ck_..."`
-3. 對 Claude 說：「先看這個 CRM 有哪些物件，再幫我開一張王小明的外送訂單」。
-   一鍵設定：建立金鑰後按「複製提示詞」，貼給 Claude Code，它會自己加進 MCP 並驗證。
+2. 在本機專案終端機執行設定頁提供的 Claude Code 指令，再用 `claude mcp list` 確認 Connected。金鑰不要貼進對話或投影。
+3. 在同一專案開新工作階段，請 Claude 用 `describe_schema` 列出物件。桌機自訂連接器也能在本機工作階段使用，詳見 [課堂步驟](docs/classroom.md)。
+
    一般工具：`describe_schema`、`list_records`、`get_record`、`search_knowledge`、`create_record`、`update_record`、`delete_record`（要帶 `confirm=true`，Claude 會先問你；一樣受刪除權限與「有資料指向它就不能刪」的限制）。
    **管理者金鑰另外能改架構**：`create_object`、`add_field`、`add_rule`、`set_object_permission`、`set_field_group_permission`、`create_role`、`create_department`、`create_user`、`update_user`、`list_users`、`describe_access`（跟後台同一組函式、同一個管理者檢查，並留稽核紀錄；非管理者呼叫一律被拒絕）。完整課堂流程見 [docs/classroom.md](docs/classroom.md)。
 
 ## 本機執行（不需要 Cloudflare 帳號）
 
-需要 Node.js 20 以上。
+需要 Node.js 24 LTS（此版 Wrangler 至少需要 22.19.0）。
 
 ```bash
-npm install
+npm ci
 npm run db:local      # 建立本機資料庫並放入示範資料
 npm run dev:noai      # 開 http://127.0.0.1:8787  （這個模式沒有 AI）
 npm test              # 規則引擎的單元測試

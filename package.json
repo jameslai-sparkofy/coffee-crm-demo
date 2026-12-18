@@ -10,7 +10,7 @@
     "db:local": "wrangler d1 migrations apply coffee-crm --local --config wrangler.local.jsonc",
     "db:remote": "wrangler d1 migrations apply coffee-crm --remote",
     "deploy": "wrangler deploy",
-    "test": "node --test test/"
+    "test": "node --test test/engine.test.js"
   },
   "devDependencies": {
     "wrangler": "^4"
