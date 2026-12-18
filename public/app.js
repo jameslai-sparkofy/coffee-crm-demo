@@ -1,13 +1,14 @@
 // 小時光咖啡店 CRM：所有畫面都由「物件、欄位、規則」的設定長出來，不寫死某個物件。
-const S = { role: 'clerk', meta: null, view: 'customer', cache: {}, form: null, flash: null, admin: { tab: 'fields', object: 'customer' }, aiCtx: null };
+const S = { role: 'clerk', user: null, meta: null, view: 'customer', cache: {}, form: null, flash: null, admin: { tab: 'fields', object: 'customer' }, aiCtx: null };
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const TYPE_LABEL = { text: '文字', number: '數字', date: '日期', select: '單選', link: '連結', table: '子表' };
 const KIND_LABEL = { unique: '唯一性', cond_required: '條件必填', layout: '布局', transition: '狀態轉換', sum_product: '子表彙總' };
 
 async function api(path, method = 'GET', body) {
-  const r = await fetch('/api/' + path, { method, headers: { 'content-type': 'application/json', 'x-role': S.role }, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch('/api/' + path, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && !path.startsWith('auth/')) { S.user = null; showAuth(); }
   if (!r.ok) throw d;
   return d;
 }
@@ -63,6 +64,8 @@ function go(view) {
 function render() {
   renderNav();
   $('#ai-context').textContent = S.aiCtx ? `AI 正在讀：${objLabel(S.aiCtx.object)} #${S.aiCtx.id}` : '開一筆資料，AI 就會讀這一筆。';
+  if (S.view === '_mcp') return renderMcp();
+  if (S.view === '_pw') return renderPw();
   if (S.view === 'admin') return renderAdmin();
   if (S.form) return renderForm();
   renderList();
@@ -188,7 +191,7 @@ async function remove() {
 // ---------- 後台 ----------
 async function renderAdmin() {
   const A = S.admin;
-  const tabs = [['fields', '欄位'], ['rules', '規則總覽'], ['perms', '權限']];
+  const tabs = [['fields', '欄位'], ['rules', '規則總覽'], ['perms', '權限'], ['users', '使用者']];
   $('#main').innerHTML = `<div class="bar"><h2>後台設定</h2></div>
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${A.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${S.flash ? `<div class="ok">${esc(S.flash)}</div>` : ''}<div id="admin-body">載入中…</div>`;
@@ -196,6 +199,7 @@ async function renderAdmin() {
   try {
     if (A.tab === 'fields') await adminFields();
     else if (A.tab === 'rules') adminRules();
+    else if (A.tab === 'users') await adminUsers();
     else adminPerms();
   } catch (e) { $('#admin-body').innerHTML = `<div class="errors">${errList(e).map((x) => `<div>${esc(x)}</div>`).join('')}</div>`; }
 }
@@ -320,6 +324,128 @@ $('#ai-draft').onclick = async () => {
   } catch (e) { wait.textContent = errList(e).join('\n'); }
 };
 
-// ---------- 啟動 ----------
-$('#role').onchange = async (e) => { S.role = e.target.value; S.form = null; S.flash = null; S.aiCtx = null; if (S.view === 'admin' && S.role !== 'manager') S.view = 'customer'; await refresh(); render(); };
-(async () => { await refresh(); render(); })().catch((e) => { $('#main').innerHTML = `<div class="errors">${errList(e).join('、')}。資料庫是不是還沒建立？請照 README 執行 db:local。</div>`; });
+// ---------- 登入、首次設定 ----------
+function showAuth(setup) {
+  $('#layout').hidden = true; $('#usermenu').hidden = true; $('#nav').innerHTML = '';
+  const box = $('#auth'); box.hidden = false;
+  box.innerHTML = setup
+    ? `<h2>建立管理者帳號</h2><p class="muted">第一次使用，請建立店長帳號。之後可以在「後台設定 → 使用者」新增店員。</p>
+       <div class="row"><label>名稱</label><input id="a-name"></div>
+       <div class="row"><label>信箱</label><input id="a-email" type="email"></div>
+       <div class="row"><label>密碼（至少 8 個字）</label><input id="a-pw" type="password"></div>
+       <div id="a-err"></div><button class="btn" id="a-go">建立並登入</button>`
+    : `<h2>登入</h2>
+       <div class="row"><label>信箱</label><input id="a-email" type="email" autocomplete="username"></div>
+       <div class="row"><label>密碼</label><input id="a-pw" type="password" autocomplete="current-password"></div>
+       <div id="a-err"></div><button class="btn" id="a-go">登入</button>`;
+  const go = async () => {
+    try {
+      if (setup) await api('auth/setup', 'POST', { name: $('#a-name').value, email: $('#a-email').value, password: $('#a-pw').value });
+      else await api('auth/login', 'POST', { email: $('#a-email').value, password: $('#a-pw').value });
+      await boot();
+    } catch (e) { $('#a-err').innerHTML = `<div class="errors">${errList(e).map((x) => `<div>${esc(x)}</div>`).join('')}</div>`; }
+  };
+  $('#a-go').onclick = go;
+  box.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); }));
+}
+
+async function boot() {
+  const st = await api('auth/state');
+  if (!st.user) return showAuth(st.setup_needed);
+  S.user = st.user; S.role = st.user.role;
+  $('#auth').hidden = true; $('#layout').hidden = false; $('#usermenu').hidden = false;
+  $('#user-btn').textContent = `${st.user.name}（${st.user.role === 'manager' ? '店長' : '店員'}）▾`;
+  await refresh(); render();
+}
+
+// ---------- 右上角使用者選單 ----------
+$('#user-btn').onclick = (e) => {
+  e.stopPropagation();
+  const pop = $('#user-pop');
+  if (!pop.hidden) { pop.hidden = true; return; }
+  pop.innerHTML = `<div class="who">${esc(S.user.email)}</div>
+    <button data-m="mcp">MCP 設定</button><button data-m="pw">修改密碼</button><button data-m="out">登出</button>`;
+  pop.hidden = false;
+  pop.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { pop.hidden = true; userAction(b.dataset.m); }));
+};
+document.addEventListener('click', () => { $('#user-pop').hidden = true; });
+
+async function userAction(m) {
+  if (m === 'out') { await api('auth/logout', 'POST', {}); S.user = null; S.cache = {}; return boot(); }
+  S.form = null; S.aiCtx = null; S.flash = null;
+  S.view = m === 'mcp' ? '_mcp' : '_pw';
+  render();
+}
+
+async function renderMcp() {
+  const d = await api('me/keys');
+  const cfg = (key) => JSON.stringify({ mcpServers: { 'coffee-crm': { type: 'http', url: d.endpoint, headers: { Authorization: `Bearer ${key}` } } } }, null, 2);
+  const cli = (key) => `claude mcp add --transport http coffee-crm ${d.endpoint} --header "Authorization: Bearer ${key}"`;
+  $('#main').innerHTML = `<div class="bar"><h2>MCP 設定</h2></div>
+    <p>讓 Claude 等 AI 工具用<strong>你的身分</strong>讀寫這個 CRM。它看到的欄位、能改的欄位、會被擋的規則，跟你在網頁上完全一樣。</p>
+    <div class="step">步驟 1：建立金鑰</div>
+    <div class="row"><input id="k-label" placeholder="取個名字，例如：我的 Claude" style="max-width:320px"> <button class="btn" id="k-new">建立金鑰</button></div>
+    <div id="k-once"></div>
+    <div class="step">步驟 2：把金鑰放進 AI 工具</div>
+    <p class="muted">端點網址（Streamable HTTP）：</p><div class="codebox">${esc(d.endpoint)}</div>
+    <p class="muted">建立金鑰後，這裡會出現可以直接複製的設定。金鑰只顯示一次。</p>
+    <div class="step">你的金鑰</div>
+    <table><tr><th>名稱</th><th>前綴</th><th>建立</th><th>最後使用</th><th>狀態</th><th></th></tr>
+    ${d.keys.map((k) => `<tr><td>${esc(k.label)}</td><td><code>${esc(k.prefix)}…</code></td><td class="muted">${esc(k.created_at)}</td><td class="muted">${esc(k.last_used_at || '還沒用過')}</td>
+      <td>${k.revoked ? '<span class="tag off">已撤銷</span>' : '使用中'}</td><td>${k.revoked ? '' : `<button class="btn ghost" data-rv="${k.id}">撤銷</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">還沒有金鑰</td></tr>'}
+    </table>
+    <p class="muted">AI 可用的工具：describe_schema（看有哪些物件與規則）、list_records、get_record、create_record、update_record。沒有刪除；刪除只能由店長在網頁上做。</p>`;
+  $('#k-new').onclick = async () => {
+    try {
+      const r = await api('me/keys', 'POST', { label: $('#k-label').value });
+      $('#k-once').innerHTML = `<div class="keyonce"><b>金鑰已建立，只會顯示這一次，請現在複製：</b>
+        <div class="codebox" id="k-val">${esc(r.key)}</div>
+        <div><b>Claude Code（終端機）</b></div><div class="codebox">${esc(cli(r.key))}</div>
+        <div><b>其他支援 MCP 的工具（設定檔）</b></div><div class="codebox">${esc(cfg(r.key))}</div></div>`;
+      const list = await api('me/keys'); d.keys = list.keys;
+    } catch (e) { $('#k-once').innerHTML = `<div class="errors">${errList(e).map((x) => `<div>${esc(x)}</div>`).join('')}</div>`; }
+  };
+  document.querySelectorAll('[data-rv]').forEach((b) => (b.onclick = async () => {
+    if (!confirm('撤銷後，用這把金鑰的工具會立刻失去連線。確定嗎？')) return;
+    await api('me/keys/' + b.dataset.rv, 'DELETE'); renderMcp();
+  }));
+}
+
+function renderPw() {
+  $('#main').innerHTML = `<div class="bar"><h2>修改密碼</h2></div><div class="form">
+    <div class="row"><label class="l">舊密碼</label><input id="p-old" type="password"></div>
+    <div class="row"><label class="l">新密碼</label><input id="p-new" type="password"></div>
+    <div id="p-msg"></div><button class="btn" id="p-go">修改</button></div>`;
+  $('#p-go').onclick = async () => {
+    try { await api('me/password', 'POST', { old: $('#p-old').value, new: $('#p-new').value }); $('#p-msg').innerHTML = '<div class="ok">已修改</div>'; }
+    catch (e) { $('#p-msg').innerHTML = `<div class="errors">${errList(e).map((x) => `<div>${esc(x)}</div>`).join('')}</div>`; }
+  };
+}
+
+async function adminUsers() {
+  const list = await api('users');
+  const RL = { clerk: '店員', manager: '店長' };
+  $('#admin-body').innerHTML = `<p class="muted">帳號由店長建立。停用帳號會同時撤銷他的金鑰與登入狀態。</p>
+    <table><tr><th>名稱</th><th>信箱</th><th>角色</th><th>狀態</th><th></th></tr>
+    ${list.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td>
+      <td><select data-u="${u.id}" data-k="role">${['clerk', 'manager'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${RL[r]}</option>`).join('')}</select></td>
+      <td><input type="checkbox" data-u="${u.id}" data-k="active" ${u.disabled ? '' : 'checked'}> ${u.disabled ? '<span class="tag off">已停用</span>' : '啟用'}</td>
+      <td><button class="btn ghost" data-pw="${u.id}">重設密碼</button></td></tr>`).join('')}</table>
+    <div class="form"><h3>新增使用者</h3>
+      <div class="row"><label class="l">名稱</label><input id="nu-name"></div>
+      <div class="row"><label class="l">信箱</label><input id="nu-email" type="email"></div>
+      <div class="row"><label class="l">密碼</label><input id="nu-pw" type="password" placeholder="至少 8 個字"></div>
+      <div class="row"><label class="l">角色</label><select id="nu-role"><option value="clerk">店員</option><option value="manager">店長</option></select></div>
+      <button class="btn" id="nu-add">新增</button></div>`;
+  document.querySelectorAll('[data-u]').forEach((el) => (el.onchange = () => {
+    const body = el.dataset.k === 'role' ? { role: el.value } : { disabled: !el.checked };
+    adminAct(() => api('users/' + el.dataset.u, 'PUT', body), '使用者已更新');
+  }));
+  document.querySelectorAll('[data-pw]').forEach((b) => (b.onclick = () => {
+    const pw = prompt('輸入新密碼（至少 8 個字）');
+    if (pw) adminAct(() => api('users/' + b.dataset.pw, 'PUT', { password: pw }), '密碼已重設');
+  }));
+  $('#nu-add').onclick = () => adminAct(() => api('users', 'POST', { name: $('#nu-name').value, email: $('#nu-email').value, password: $('#nu-pw').value, role: $('#nu-role').value }), '使用者已新增');
+}
+
+boot().catch((e) => { $('#main').innerHTML = `<div class="errors">${errList(e).join('、')}。資料庫是不是還沒建立？請照 README 執行 db:local。</div>`; $('#layout').hidden = false; });
