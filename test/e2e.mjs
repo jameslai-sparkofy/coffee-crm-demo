@@ -317,6 +317,7 @@ check('MCP：不能把最後一位管理者降權', (await tool(akey, 'update_us
   check('模組：meta 帶出模組清單', Array.isArray(meta.modules) && meta.modules.length >= 5);
   check('模組：顧客屬於銷售、知識文章屬於知識庫', meta.objects.find((o) => o.name === 'customer').module === 'sales' && meta.objects.find((o) => o.name === 'kb_article').module === 'knowledge');
   check('模組：建立物件時指定不存在的模組被擋', (await as(ADMIN, () => call('POST', '/api/objects', { name: 'modx', label: 'x', module: 'nope' })))[0] === 422);
+  check('模組：既有物件可改所屬模組', (await as(ADMIN, () => call('PUT', '/api/objects/point', { module: 'menu' })))[0] === 200 && (await as(ADMIN, () => get('/api/meta')))[1].objects.find((o) => o.name === 'point').module === 'menu');
   check('模組：建立物件可指定模組', (await as(ADMIN, () => call('POST', '/api/objects', { name: 'mody', label: 'y', module: 'menu' })))[0] === 201 && (await as(ADMIN, () => get('/api/meta')))[1].objects.find((o) => o.name === 'mody').module === 'menu');
 }
 

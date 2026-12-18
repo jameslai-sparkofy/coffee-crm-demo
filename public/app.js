@@ -373,12 +373,14 @@ async function adminObjects() {
     <aside class="om-list">${S.meta.objects.map((x) => `<button data-o="${x.name}" class="${x.name === A.object ? 'on' : ''}"><b>${esc(x.label)}</b><small>${esc(x.name)}・${esc(x.kind)}</small></button>`).join('')}
       <button class="ghost" id="o-new">＋ 新增物件</button></aside>
     <section class="om-main">
-      <div class="obj-head"><h3>${esc(o.label)} <small>${esc(o.name)}</small></h3><p class="muted">${esc(o.description || '（還沒有說明）')}</p></div>
+      <div class="obj-head"><h3>${esc(o.label)} <small>${esc(o.name)}</small></h3><p class="muted">${esc(o.description || '（還沒有說明）')}</p>
+        <p class="muted">所屬模組（左邊圖示列）：<select id="o-mod"><option value="">（其他）</option>${(S.meta.modules || []).map((m) => `<option value="${esc(m.name)}" ${o.module === m.name ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></p></div>
       <div class="tabs sub">${otabs.map(([k, l]) => `<button data-ot="${k}" class="${A.otab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div id="om-body"></div></section></div>`;
   document.querySelectorAll('[data-o]').forEach((b) => (b.onclick = () => { A.object = b.dataset.o; S.designer = null; S.primary = null; renderAdmin(); }));
   document.querySelectorAll('[data-ot]').forEach((b) => (b.onclick = () => { A.otab = b.dataset.ot; S.flash = null; renderAdmin(); }));
   $('#o-new').onclick = newObjectForm;
+  $('#o-mod').onchange = async (e) => { try { await api('objects/' + o.name, 'PUT', { module: e.target.value }); await refresh(); render(); } catch (err) { alert(errList(err).join('\n')); } };
   if (A.otab === 'fields') await omFields(o);
   else if (A.otab === 'relations') omRelations(o);
   else if (A.otab === 'layout') omLayout(o);
