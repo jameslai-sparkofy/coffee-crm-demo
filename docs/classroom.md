@@ -1,46 +1,36 @@
-# 課堂流程：從部署到「用 Claude 長出新物件」
+# 12/19 工作坊｜先連上咖啡店，再上物件設計
 
-給學員的步驟。全程約 60～90 分鐘。每一步都有「怎麼知道成功了」。
+09:30 看成果，09:40–10:10 部署，10:10–10:25 接上 MCP。12:30–13:30 午休，16:30 結束。
 
-## 0. 事先準備
-- Node.js 20 以上、一個 Cloudflare 帳號（免費即可）、**Claude 桌機版**（帳號方案要能新增自訂連接器）。
-- 把這個 repo 抓下來：`git clone https://github.com/jameslai-sparkofy/coffee-crm-demo`，進資料夾後 `npm install`。
+## 1. 在這台電腦開始
 
-## 1. 部署到自己的 Cloudflare
-照 README「部署到你自己的 Cloudflare 帳號」做：`npx wrangler login` → `npx wrangler d1 create coffee-crm` → 把 `database_id` 貼進 `wrangler.jsonc` → `npm run db:remote` → `npm run deploy`。
-**成功了**：終端機印出一個 `https://….workers.dev` 網址，瀏覽器打得開，第一次會要求建立管理者。
+在 Claude 桌機版選 Code（</>），按 Ctrl+N。輸入框下方的執行環境選 **本機**，旁邊選「開啟資料夾」。請用空白工作資料夾。若顯示雲端、SSH 或另一台電腦名稱，請先切回本機。準備 Git、Node.js 24 LTS、Claude Code 和自己的 Cloudflare 帳號。
 
-> 想先在自己電腦試：`npm run db:local` 然後 `npm run dev:noai`，網址是 `http://127.0.0.1:8787`（本機沒有 AI 面板，但 MCP 與其他功能都能用）。
+把這段交給本機 Claude Code，執行前看過指令。
 
-## 2. 建立自己的使用者
-1. 第一次打開網址，會看到「建立管理者」：填姓名、手機、密碼。這個人就是你的管理者（可以改架構）。
-2. 登入後到 **後台設定 → 使用者**，替自己再建一個店員帳號試試（初始密碼＝手機後六碼）。
-**成功了**：用店員帳號登入，導覽列比管理者少「後台設定」。
+> 檢查 git --version、node -v、npm -v。確認是 Node 24。從 https://github.com/jameslai-sparkofy/coffee-crm-demo.git 複製到新子目錄，進入 coffee-crm-demo 執行 npm ci、npm run db:local、npm run dev:noai。回報本機網址，先不要部署或存取其他專案。
 
-## 3. 取得 MCP 金鑰
-登入**管理者**帳號 → 右上角名字 → **MCP 設定** → 建立金鑰。金鑰以 `ck_` 開頭，**只顯示一次**，馬上複製。
-**成功了**：畫面上出現一條 `claude mcp add …` 指令。
+開啟終端機實際顯示的網址，通常是 http://127.0.0.1:8787 。建立練習管理者，查看訂單。全新庫自動新增 390 筆，合計 50 位顧客、16 款飲品、150 張訂單、144 筆點數及 45 筆跟進。已有使用者或額外紀錄的舊庫不自動匯入。保持伺服器運作，另開同專案終端機。
 
-## 4. 把 MCP 設定放進 Claude（桌機版）
-**必須先完成第 1 步的線上部署**：桌機版的自訂連接器要連得到公開網址，`127.0.0.1` 的本機網址連不上。
+## 2. 從本機發佈到自己的 Cloudflare
 
-**最快（推薦）：一段提示詞搞定。** 建立金鑰後，畫面上有一個「複製提示詞」按鈕（內容已經帶好你的網址與金鑰）。把它貼給 **Claude 桌機版的 Code 分頁**（或終端機裡的 Claude Code），Claude 會自己執行 `claude mcp add`、用 `claude mcp list` 驗證，並提醒你開新工作階段。開了新工作階段後，它會先讀 Skill 再列出所有物件。
+> 在同一專案執行 npx wrangler login，等我在瀏覽器授權。用 npx wrangler whoami 確認帳號。確認沒有同名 D1 和 Worker 後才建立 npx wrangler d1 create coffee-crm。把 database_id 填入 wrangler.jsonc，保留 binding DB，不要提交帳號設定。有同名資源請停下來。
 
-> 一般聊天分頁的 Claude 不能自己替你新增連接器；要用聊天分頁，就照下面手動新增。
+> 確認目標是我的新資料庫。依序執行 npm run db:remote 和 npm run deploy。失敗就停下，成功只回報網站網址，不要代填密碼。
 
-手動新增（Claude 桌機版聊天分頁）：
-1. **設定 → 連接器（Connectors）→ 新增自訂連接器（Add custom connector）**。
-2. 名稱填 `coffee-crm`，網址填 `https://你的網址/mcp`。
-3. 展開進階設定，找到 **Request headers（請求標頭）**，新增一個標頭：名稱 `Authorization`，值 `Bearer ck_你的金鑰`（Bearer 後面有一個空格）。不要填 OAuth 的欄位。
-4. 儲存，並在新的對話裡啟用這個連接器，然後輸入：「先用 describe_schema 看這個 CRM 有哪些物件」。
+本機與雲端分別初始化。網站一上線就可公開存取，請立即建立線上管理者後才分享網址。若開站時意外已有人註冊，停止使用並通知講師。只用虛構資料。若部署卡住，先用本機完成下一步。
 
-**成功了**：Claude 列出顧客、飲品、訂單、知識文章等物件，和你在網頁上看到的一樣。
+## 3. 在本機接 MCP
 
-如果你的版本找不到「Request headers」（或帳號方案不能新增自訂連接器），退而求其次的兩條路：
-- 桌機版的 **Code** 分頁／Claude Code：在終端機執行 `claude mcp add --transport http coffee-crm https://你的網址/mcp --header "Authorization: Bearer ck_你的金鑰"`，開新工作階段。
-- 設定檔：在 `claude_desktop_config.json` 的 `mcpServers` 加 `"coffee-crm": { "command": "npx", "args": ["mcp-remote", "https://你的網址/mcp", "--header", "Authorization:${AUTH}"], "env": { "AUTH": "Bearer ck_你的金鑰" } }`（需要 Node.js；金鑰會明文存在這個檔案）。
+登入要操作的 CRM，點右上角頭像 → MCP 設定 → 建立金鑰。確認網址是自己要操作的環境。停止投影，在同一專案的本機終端機執行頁面「Claude Code（終端機）」指令。金鑰只顯示一次，勿貼進對話、群組或 Git。用 `claude mcp list` 確認 Connected，再於同專案開新工作階段。若有同名連線先檢查指向。金鑰外洩請立即撤銷。
 
-> 金鑰等於你的密碼：不要貼到公開地方。外洩了就回「MCP 設定」撤銷再建一把。
+## 4. 驗收與備案
+
+> 使用 coffee-crm 的 search_knowledge（kind=Skill，query=新需求 拆物件 設計）和 describe_schema，再用 list_records（object=order，limit=200）按類型統計筆數。只查詢，不修改。
+
+核對「需求拆物件 SOP」與 83 張堂食、50 張外送、17 張團購。預設只回傳 50 筆。唯讀帳號只做查詢，改架構請用自己的管理者。
+
+**備案才選雲端**。桌機版「外掛程式 → 新增 → 新增自訂連接器」，輸入自己的公開 HTTPS 網址加 /mcp，繼續 → API 金鑰，只填 ck_ 開頭的原值，傳送方式選 Authorization: Bearer。新增後另開「雲端／從頭開始」。已存在就沿用。這條路不能使用 127.0.0.1，指定遠端電腦也可能找不到工具。
 
 ## 5. 做各種變化
 1. 到網頁的 **知識文章 → 練習情境**，抽一題（或由講師指定），把整題貼給 Claude。
@@ -50,7 +40,9 @@
 5. 到網頁重新整理，新物件已經在導覽列。請 Claude 新增一筆示範資料，試試規則有沒有擋住錯誤；再請它刪掉一筆（會先要你確認）。
 6. 請 Claude 新增一位使用者並給角色，例如「新增督導小李，手機 09xx，放到營運部」，然後用他的手機＋後六碼登入，確認他**只看得到你允許的**。
 
-**交件**：新增的物件清單、每個連結或子表的理由、規則、權限、三個驗收情境（正常、例外、權限不足）。
+**基本交件**：設計至少 3 個物件，實作其中 1 個並新增 1 筆示範資料。
+
+**進階交件**：新增的物件清單、每個連結或子表的理由、規則、權限、三個驗收情境（正常、例外、權限不足）。
 
 ## 常見卡關
 | 狀況 | 原因與處理 |

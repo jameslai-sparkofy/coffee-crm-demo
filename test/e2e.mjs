@@ -63,8 +63,13 @@ check('錯的電子郵件／百分比／整數被擋', bad[0] === 422 && bad[1].
 // ---- 跟進記錄 ----
 const fuMeta = (await call('GET', '/api/meta'))[1];
 check('有跟進記錄物件與規則', fuMeta.objects.some((o) => o.name === 'follow_up') && fuMeta.rules.filter((r) => r.object === 'follow_up').length === 2);
+for (const [object, count] of Object.entries({customer: 50, drink: 16, order: 150, point: 144})) {
+  const records = (await call('GET', '/api/records/' + object))[1];
+  check('課堂示範資料 ' + object, records.length === count);
+  if (object === 'order') check('訂單金額符合明細', records.every(o => o.total === o.items.reduce((n, row) => n + row.qty * row.unit_price, 0)));
+}
 const fus = (await call('GET', '/api/records/follow_up'))[1];
-check('跟進記錄有示範資料且帶記錄人', fus.length === 4 && fus.every((r) => r.created_by));
+check('跟進記錄有示範資料且帶記錄人', fus.length === 45 && fus.filter((r) => r.created_by === 'demo-20261218').length === 41 && fus.every((r) => r.created_by));
 check('跟進記錄只能指向存在的顧客', (await call('POST', '/api/records/follow_up', { customer: 9999, content: 'x', kind: '單純記錄' }))[0] === 422);
 check('親自拜訪沒填地點被擋', (await call('POST', '/api/records/follow_up', { customer: 1, content: 'x', kind: '親自拜訪' }))[0] === 422);
 check('緊急沒填下次跟進日被擋', (await call('POST', '/api/records/follow_up', { customer: 1, content: 'x', kind: '單純記錄', importance: '緊急' }))[0] === 422);
