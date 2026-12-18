@@ -3,7 +3,7 @@
 給學員的步驟。全程約 60～90 分鐘。每一步都有「怎麼知道成功了」。
 
 ## 0. 事先準備
-- Node.js 20 以上、一個 Cloudflare 帳號（免費即可）、Claude Code（要能執行 `claude mcp add`）。
+- Node.js 20 以上、一個 Cloudflare 帳號（免費即可）、**Claude 桌機版**（帳號方案要能新增自訂連接器）。
 - 把這個 repo 抓下來：`git clone https://github.com/jameslai-sparkofy/coffee-crm-demo`，進資料夾後 `npm install`。
 
 ## 1. 部署到自己的 Cloudflare
@@ -21,15 +21,20 @@
 登入**管理者**帳號 → 右上角名字 → **MCP 設定** → 建立金鑰。金鑰以 `ck_` 開頭，**只顯示一次**，馬上複製。
 **成功了**：畫面上出現一條 `claude mcp add …` 指令。
 
-## 4. 把 MCP 設定放進 Claude
-在終端機執行（網址與金鑰換成你的）：
+## 4. 把 MCP 設定放進 Claude（桌機版）
+**必須先完成第 1 步的線上部署**：桌機版的自訂連接器要連得到公開網址，`127.0.0.1` 的本機網址連不上。
 
-```bash
-claude mcp add --transport http coffee-crm https://你的網址/mcp --header "Authorization: Bearer ck_你的金鑰"
-```
+在 Claude 桌機版：
+1. **設定 → 連接器（Connectors）→ 新增自訂連接器（Add custom connector）**。
+2. 名稱填 `coffee-crm`，網址填 `https://你的網址/mcp`。
+3. 展開進階設定，找到 **Request headers（請求標頭）**，新增一個標頭：名稱 `Authorization`，值 `Bearer ck_你的金鑰`（Bearer 後面有一個空格）。不要填 OAuth 的欄位。
+4. 儲存，並在新的對話裡啟用這個連接器，然後輸入：「先用 describe_schema 看這個 CRM 有哪些物件」。
 
-重新開一個 Claude Code 工作階段，輸入：「先用 describe_schema 看這個 CRM 有哪些物件」。
 **成功了**：Claude 列出顧客、飲品、訂單、知識文章等物件，和你在網頁上看到的一樣。
+
+如果你的版本找不到「Request headers」（或帳號方案不能新增自訂連接器），退而求其次的兩條路：
+- 桌機版的 **Code** 分頁／Claude Code：在終端機執行 `claude mcp add --transport http coffee-crm https://你的網址/mcp --header "Authorization: Bearer ck_你的金鑰"`，開新工作階段。
+- 設定檔：在 `claude_desktop_config.json` 的 `mcpServers` 加 `"coffee-crm": { "command": "npx", "args": ["mcp-remote", "https://你的網址/mcp", "--header", "Authorization:${AUTH}"], "env": { "AUTH": "Bearer ck_你的金鑰" } }`（需要 Node.js；金鑰會明文存在這個檔案）。
 
 > 金鑰等於你的密碼：不要貼到公開地方。外洩了就回「MCP 設定」撤銷再建一把。
 
@@ -46,7 +51,8 @@ claude mcp add --transport http coffee-crm https://你的網址/mcp --header "Au
 ## 常見卡關
 | 狀況 | 原因與處理 |
 |---|---|
-| `claude mcp add` 後看不到工具 | 要開新的工作階段才會載入；`/mcp` 看連線狀態 |
+| 連接器加了卻看不到工具 | 要在新對話裡啟用該連接器；Claude Code 則要開新工作階段（`/mcp` 看連線狀態） |
+| 儲存連接器時報錯 | 網址要是公開的 https；標頭名稱要是 `Authorization`，值前面要有 `Bearer `；金鑰有沒有複製完整 |
 | 建立物件回「沒有權限」 | 金鑰是店員建的；改用管理者帳號建金鑰 |
 | 新物件店員看不到 | 正常：預設拒絕。用 `set_object_permission` 或後台「物件權限」給他 |
 | 連結欄位建不起來 | 要連到的物件必須已存在，先建對方 |

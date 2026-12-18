@@ -34,7 +34,7 @@
 ## 用 Claude 連這個 CRM（MCP）
 
 1. 登入後點右上角名字 → **MCP 設定** → 建立金鑰（只顯示一次）。
-2. 照畫面上的指令貼進 Claude Code，例如：
+2. Claude 桌機版：設定 → 連接器 → 新增自訂連接器，網址填 `https://你的網址/mcp`，在 Request headers 加 `Authorization: Bearer ck_...`（細節見 [docs/classroom.md](docs/classroom.md)）。Claude Code 則照畫面上的指令貼進終端機，例如：
    `claude mcp add --transport http coffee-crm https://你的網址/mcp --header "Authorization: Bearer ck_..."`
 3. 對 Claude 說：「先看這個 CRM 有哪些物件，再幫我開一張王小明的外送訂單」。
    一般工具：`describe_schema`、`list_records`、`get_record`、`search_knowledge`、`create_record`、`update_record`（沒有刪除）。
