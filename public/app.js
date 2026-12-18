@@ -66,11 +66,53 @@ function computeSums(object, data) {
 }
 
 // ---------- 版面 ----------
+const ICONS = {
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/><circle cx="9.5" cy="7" r="4"/><path d="M21 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+  cup: '<path d="M4 8h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8z"/><path d="M17 10h2a2 2 0 0 1 0 4h-2M7 2v3M11 2v3M15 2v3"/>',
+  store: '<path d="M3 9l1.5-5h15L21 9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v8h14v-8"/>',
+  book: '<path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v17H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  cog: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  dots: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+};
+const svg = (k) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[k] || ICONS.grid}</svg>`;
+
+// 左邊三欄：圖示列（模組）→ 選單（該模組的物件）→ 右邊內容（列表）
+function railModules() {
+  const mods = (S.meta.modules || []).map((m) => ({ ...m, items: S.meta.objects.filter((o) => o.module === m.name) })).filter((m) => m.items.length);
+  const known = new Set((S.meta.modules || []).map((m) => m.name));
+  const other = S.meta.objects.filter((o) => !known.has(o.module));
+  if (other.length) mods.push({ name: '_other', label: '其他', icon: 'dots', items: other });
+  return mods;
+}
+function currentModule(mods) {
+  if (S.view === 'admin') return '_admin';
+  if (S.view === '_mcp' || S.view === '_pw') return '_account';
+  const o = S.meta.objects.find((x) => x.name === S.view);
+  const m = mods.find((x) => x.items.some((i) => i.name === (o || {}).name));
+  return m ? m.name : (mods[0] || {}).name;
+}
 function renderNav() {
-  const items = S.meta.objects.map((o) => `<button data-v="${o.name}" class="${S.view === o.name ? 'on' : ''}">${esc(o.label)}</button>`);
-  if (S.isAdmin) items.push(`<button data-v="admin" class="${S.view === 'admin' ? 'on' : ''}">後台設定</button>`);
-  $('#nav').innerHTML = items.join('');
-  $('#nav').querySelectorAll('button').forEach((b) => (b.onclick = () => go(b.dataset.v)));
+  const mods = railModules();
+  const cur = currentModule(mods);
+  const tab = (id, label, icon, on) => `<button class="rail-btn ${on ? 'on' : ''}" data-mod="${id}" title="${esc(label)}">${svg(icon)}<span>${esc(label)}</span></button>`;
+  const items = mods.map((m) => tab(m.name, m.label, m.icon, cur === m.name));
+  if (S.isAdmin) items.push(tab('_admin', '後台設定', 'cog', cur === '_admin'));
+  $('#rail-items').innerHTML = items.join('');
+  $('#rail-items').querySelectorAll('[data-mod]').forEach((b) => (b.onclick = () => {
+    const id = b.dataset.mod;
+    if (id === '_admin') return go('admin');
+    const m = mods.find((x) => x.name === id);
+    go(m.items[0].name);
+  }));
+  // 第二欄：選單
+  let title = '', rows = [];
+  if (cur === '_admin') { title = '後台設定'; rows = [['admin', '物件、使用者與權限']]; }
+  else if (cur === '_account') { title = '我的帳號'; rows = [['_mcp', 'MCP 設定'], ['_pw', '修改密碼']]; }
+  else { const m = mods.find((x) => x.name === cur) || { label: '', items: [] }; title = m.label; rows = m.items.map((o) => [o.name, o.label]); }
+  $('#menu').innerHTML = `<div class="menu-title">${esc(title)}</div>` + rows.map(([v, l]) => `<button data-v="${v}" class="${S.view === v ? 'on' : ''}">${esc(l)}</button>`).join('');
+  $('#menu').querySelectorAll('button').forEach((b) => (b.onclick = () => go(b.dataset.v)));
+  $('#rail').hidden = false; $('#menu').hidden = false;
 }
 function go(view) {
   S.view = view; S.form = null; S.flash = null; S.aiCtx = null;
@@ -79,7 +121,11 @@ function go(view) {
 function render() {
   if (!S.view || (!['admin', '_mcp', '_pw'].includes(S.view) && !S.meta.objects.some((o) => o.name === S.view))) S.view = (S.meta.objects[0] || {}).name || '_none';
   renderNav();
-  $('#layout').classList.toggle('noai', ['admin', '_mcp', '_pw'].includes(S.view));
+  const noAiView = ['admin', '_mcp', '_pw'].includes(S.view);
+  if (S.aiOpen === undefined) S.aiOpen = window.innerWidth >= 1300;
+  $('#layout').classList.toggle('noai', noAiView || !S.aiOpen);
+  $('#ai-toggle').hidden = noAiView; $('#ai-toggle').textContent = S.aiOpen ? '收起 AI 助理' : 'AI 助理';
+  $('#ai-toggle').onclick = () => { S.aiOpen = !S.aiOpen; render(); };
   $('#ai-context').textContent = S.aiCtx ? `AI 正在讀：${objLabel(S.aiCtx.object)} #${S.aiCtx.id}` : '開一筆資料，AI 就會讀這一筆。';
   if (S.view === '_mcp') return renderMcp();
   if (S.view === '_pw') return renderPw();
@@ -344,13 +390,14 @@ function newObjectForm() {
     <div class="row"><label class="l">畫面名稱</label><input id="no-label" placeholder="例如：優惠券"></div>
     <div class="row"><label class="l">API Name</label><input id="no-name" placeholder="小寫英文，例如 coupon"></div>
     <div class="row"><label class="l">種類</label><select id="no-kind"><option>主檔</option><option>單據</option></select></div>
+    <div class="row"><label class="l">所屬模組</label><select id="no-mod"><option value="">（其他）</option>${(S.meta.modules || []).map((m) => `<option value="${esc(m.name)}">${esc(m.label)}</option>`).join('')}</select></div>
     <div class="row"><label class="l">說明</label><input id="no-desc"></div>
     <div id="no-err"></div><button class="btn" id="no-go">建立物件</button>
     <p class="muted">新物件會先有一個「名稱」欄位。接著到「布局」把需要的元件拖進來。</p></div>`;
   $('#no-go').onclick = async () => {
     try {
       const name = $('#no-name').value.trim();
-      await api('objects', 'POST', { name, label: $('#no-label').value.trim(), kind: $('#no-kind').value, description: $('#no-desc').value });
+      await api('objects', 'POST', { name, label: $('#no-label').value.trim(), kind: $('#no-kind').value, description: $('#no-desc').value, module: $('#no-mod').value });
       S.admin.object = name; S.admin.otab = 'layout'; S.designer = null; S.flash = '物件已建立';
       await refresh(); renderAdmin();
     } catch (e) { $('#no-err').innerHTML = errBox(e); }
@@ -876,7 +923,7 @@ $('#ai-draft').onclick = async () => {
 
 // ---------- 登入、首次設定 ----------
 function showAuth(setup) {
-  $('#layout').hidden = true; $('#usermenu').hidden = true; $('#nav').innerHTML = '';
+  $('#layout').hidden = true; $('#usermenu').hidden = true; $('#rail').hidden = true; $('#menu').hidden = true;
   const box = $('#auth'); box.hidden = false;
   box.innerHTML = setup
     ? `<h2>建立管理者帳號</h2><p class="muted">第一次使用，請建立店長帳號。之後可以在「後台設定 → 使用者」新增店員。</p>
@@ -904,7 +951,8 @@ async function boot() {
   if (!st.user) return showAuth(st.setup_needed);
   S.user = st.user; S.role = st.user.role; S.isAdmin = !!st.user.is_admin;
   $('#auth').hidden = true; $('#layout').hidden = false; $('#usermenu').hidden = false;
-  $('#user-btn').textContent = `${st.user.name}（${st.user.role_label || '沒有角色'}）▾`;
+  $('#user-btn').textContent = (st.user.name || '?').slice(0, 1);
+  $('#user-btn').title = `${st.user.name}（${st.user.role_label || '沒有角色'}）`;
   await refresh(); render();
 }
 
@@ -913,7 +961,7 @@ $('#user-btn').onclick = (e) => {
   e.stopPropagation();
   const pop = $('#user-pop');
   if (!pop.hidden) { pop.hidden = true; return; }
-  pop.innerHTML = `<div class="who">${esc(S.user.phone)}</div>
+  pop.innerHTML = `<div class="who">${esc(S.user.name)}（${esc(S.user.role_label || '沒有角色')}）<br>${esc(S.user.phone)}</div>
     <a class="popl" href="/emp.html">手機版 EMP</a><button data-m="mcp">MCP 設定</button><button data-m="pw">修改密碼</button><button data-m="out">登出</button>`;
   pop.hidden = false;
   pop.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { pop.hidden = true; userAction(b.dataset.m); }));

@@ -7,16 +7,20 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="top">
-  <strong>小時光咖啡店 CRM</strong>
-  <nav id="nav"></nav>
-  <span class="spacer"></span>
-  <div class="usermenu" id="usermenu" hidden>
-    <button id="user-btn" class="btn ghost" aria-haspopup="true"></button>
-    <div id="user-pop" class="pop" hidden></div>
+<div class="app" id="app">
+<nav class="rail" id="rail" hidden>
+  <div class="rail-logo" title="小時光咖啡店 CRM">☕</div>
+  <div class="rail-items" id="rail-items"></div>
+  <div class="rail-bottom">
+    <div class="usermenu" id="usermenu" hidden>
+      <button id="user-btn" class="rail-btn" aria-haspopup="true" title="帳號"></button>
+      <div id="user-pop" class="pop" hidden></div>
+    </div>
   </div>
-</header>
-<div class="banner">教學示範：請勿放真實資料。資料可能被其他學員改動，也沒有備份。</div>
+</nav>
+<aside class="menu" id="menu" hidden></aside>
+<div class="content">
+<div class="banner"><span>教學示範：請勿放真實資料。資料可能被其他學員改動，也沒有備份。</span><button id="ai-toggle" class="btn ghost" type="button" hidden>AI 助理</button></div>
 <div id="auth" class="auth" hidden></div>
 <div class="layout" id="layout" hidden>
   <main id="main"></main>
@@ -34,6 +38,8 @@
     </div>
     <div id="ai-draft-card"></div>
   </aside>
+</div>
+</div>
 </div>
 <script src="app.js" type="module"></script>
 </body>

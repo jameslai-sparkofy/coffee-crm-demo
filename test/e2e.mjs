@@ -311,5 +311,14 @@ check('MCP：設定欄位組權限（督導可讀敏感組）', !(await tool(ake
 check('MCP：停用使用者後不能登入', !(await tool(akey, 'update_user', { phone: '0955111222', disabled: true })).err && (await call('POST', '/api/auth/login', { phone: '0955111222', password: '111222' }))[0] !== 200);
 check('MCP：不能把最後一位管理者降權', (await tool(akey, 'update_user', { phone: '0911111111', role: 'clerk' })).err);
 
+// ================= 左側圖示列：模組 =================
+{
+  const meta = (await as(ADMIN, () => get('/api/meta')))[1];
+  check('模組：meta 帶出模組清單', Array.isArray(meta.modules) && meta.modules.length >= 5);
+  check('模組：顧客屬於銷售、知識文章屬於知識庫', meta.objects.find((o) => o.name === 'customer').module === 'sales' && meta.objects.find((o) => o.name === 'kb_article').module === 'knowledge');
+  check('模組：建立物件時指定不存在的模組被擋', (await as(ADMIN, () => call('POST', '/api/objects', { name: 'modx', label: 'x', module: 'nope' })))[0] === 422);
+  check('模組：建立物件可指定模組', (await as(ADMIN, () => call('POST', '/api/objects', { name: 'mody', label: 'y', module: 'menu' })))[0] === 201 && (await as(ADMIN, () => get('/api/meta')))[1].objects.find((o) => o.name === 'mody').module === 'menu');
+}
+
 console.log(fails ? `\n${fails} 項失敗` : '\n全部通過');
 process.exit(fails ? 1 : 0);

@@ -170,3 +170,31 @@ header.top nav { flex-wrap:wrap; }
 .tl-item:hover { background:#FAF8F4; } .tl-ic { font-size:20px; } .tl-h { margin-bottom:2px; }
 
 .pop .popl { display:block; padding:8px 12px; color:inherit; text-decoration:none; font-size:14px; } .pop .popl:hover { background:#F3EFE8; }
+
+/* ===== 三欄版面：圖示列 → 選單 → 內容（比照 AICE）===== */
+.app { display:flex; height:100vh; overflow:hidden; }
+.rail { width:72px; flex:none; background:#2B1D16; color:#E8DCCB; display:flex; flex-direction:column; align-items:center; padding:10px 0; gap:6px; }
+.rail[hidden], .menu[hidden] { display:none; }
+.rail-logo { font-size:26px; margin-bottom:8px; }
+.rail-items { display:flex; flex-direction:column; gap:4px; width:100%; align-items:center; overflow:auto; flex:1; }
+.rail-btn { width:60px; padding:8px 0 6px; border:0; background:transparent; color:#CDBFAE; border-radius:10px; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:3px; font:inherit; }
+.rail-btn span { font-size:11px; line-height:1.1; }
+.rail-btn:hover { background:rgba(255,255,255,.08); color:#fff; }
+.rail-btn.on { background:var(--teal); color:#fff; }
+.rail-bottom { padding-top:8px; }
+#user-btn { width:38px; height:38px; padding:0; border-radius:50%; background:#E7F4F1; color:var(--teal); font-weight:700; font-size:16px; align-items:center; justify-content:center; }
+.rail .usermenu { position:relative; margin:0; }
+.rail .pop { left:50px; right:auto; top:auto; bottom:0; }
+.menu { width:200px; flex:none; background:#fff; border-right:1px solid var(--line); padding:14px 10px; overflow:auto; }
+.menu-title { font-weight:700; font-size:15px; padding:2px 10px 10px; color:var(--ink); }
+.menu button { display:block; width:100%; text-align:left; border:0; background:transparent; padding:9px 12px; border-radius:8px; cursor:pointer; font:inherit; font-size:14px; color:var(--ink); }
+.menu button:hover { background:#F3EFE8; }
+.menu button.on { background:#E7F4F1; color:var(--teal); font-weight:700; }
+.content { flex:1; min-width:0; overflow:auto; }
+.content .layout { padding:16px 24px; }
+@media (max-width: 900px) { .rail { width:56px; } .rail-btn { width:48px; } .menu { width:140px; } }
+
+.banner { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.banner .btn { padding:3px 10px; font-size:13px; background:#fff; }
+table th:first-child, table td:first-child { white-space:nowrap; }
+.rail .pop { color:var(--ink); }

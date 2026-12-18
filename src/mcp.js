@@ -25,7 +25,7 @@ export const TOOLS = [
   {
     name: 'create_object',
     description: '【管理者專用】新增一個物件（主檔或單據）。會自動帶一個必填的「名稱」欄位。接著用 add_field 加欄位、add_rule 加規則、set_object_permission 設權限（新物件預設沒有任何人能看，管理者除外）。',
-    inputSchema: obj({ name: { type: 'string', description: 'API Name：小寫英文、數字、底線，以英文開頭，例如 branch' }, label: { type: 'string', description: '畫面名稱，例如 分店' }, kind: { type: 'string', description: '主檔 或 單據' }, description: { type: 'string' } }, ['name', 'label']),
+    inputSchema: obj({ name: { type: 'string', description: 'API Name：小寫英文、數字、底線，以英文開頭，例如 branch' }, label: { type: 'string', description: '畫面名稱，例如 分店' }, kind: { type: 'string', description: '主檔 或 單據' }, description: { type: 'string' }, module: { type: 'string', description: '放在左邊圖示列的哪個模組：sales 銷售、menu 商品、store 門市活動、knowledge 知識庫、demo 元件示範；不填就放「其他」' } }, ['name', 'label']),
   },
   {
     name: 'add_field',

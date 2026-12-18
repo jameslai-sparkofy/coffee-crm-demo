@@ -239,7 +239,7 @@ async function route(req, env, url) {
     // 管理者要在後台看到全部物件（含已設定的布局），其他人只看自己的
     const layouts = who.isAdmin ? meta.layouts : Object.fromEntries(Object.entries(meta.layouts).filter(([k]) => names.has(k)));
     return json({
-      user: publicWho(who), role, is_admin: who.isAdmin, objects, fields: visible,
+      user: publicWho(who), role, is_admin: who.isAdmin, objects, modules: await all(env, 'SELECT * FROM modules ORDER BY sort, name'), fields: visible,
       rules: meta.rules.filter((r) => names.has(r.object)), layouts, perms: permsFor(meta, who),
     });
   }
@@ -637,14 +637,15 @@ async function adminFields(env, actor, who, parts, method, body) {
 async function adminObjects(env, actor, who, parts, method, body) {
   requireAdmin(who);
   if (method === 'POST') {
-    const { name, label, kind = '主檔', description = '' } = body;
+    const { name, label, kind = '主檔', description = '', module = '' } = body;
     const errors = [];
     if (!/^[a-z][a-z0-9_]{0,30}$/.test(name || '')) errors.push('API Name 只能用小寫英文、數字和底線，且要以英文開頭');
     if (!label) errors.push('畫面名稱必填');
     if (!['主檔', '單據'].includes(kind)) errors.push('種類只能是主檔或單據');
     if (await env.DB.prepare('SELECT 1 FROM objects WHERE name=?').bind(name || '').first()) errors.push('這個 API Name 已經存在');
+    if (module && !(await env.DB.prepare('SELECT 1 FROM modules WHERE name=?').bind(module).first())) errors.push('沒有這個模組（左邊圖示列的分組）');
     if (errors.length) throw new HttpError(422, '物件設定有問題', errors);
-    await env.DB.prepare('INSERT INTO objects (name,label,kind,description) VALUES (?,?,?,?)').bind(name, label, kind, description).run();
+    await env.DB.prepare('INSERT INTO objects (name,label,kind,description,module) VALUES (?,?,?,?,?)').bind(name, label, kind, description, module).run();
     // 一個物件至少要有「名稱」欄位，不然新增時畫面是空的
     await env.DB.prepare("INSERT INTO fields (object,name,label,type,required,sort,updated_by,updated_at) VALUES (?, 'name', '名稱', 'text', 1, 1, ?, ?)").bind(name, actor, now()).run();
     return json({ ok: true }, 201);
@@ -653,7 +654,9 @@ async function adminObjects(env, actor, who, parts, method, body) {
     const name = parts[1];
     const cur = await env.DB.prepare('SELECT * FROM objects WHERE name=?').bind(name).first();
     if (!cur) throw new HttpError(404, '找不到這個物件');
-    await env.DB.prepare('UPDATE objects SET label=?, description=? WHERE name=?').bind(body.label || cur.label, body.description ?? cur.description, name).run();
+    const mod = body.module ?? cur.module;
+    if (mod && !(await env.DB.prepare('SELECT 1 FROM modules WHERE name=?').bind(mod).first())) throw new HttpError(422, '物件設定有問題', ['沒有這個模組（左邊圖示列的分組）']);
+    await env.DB.prepare('UPDATE objects SET label=?, description=?, module=? WHERE name=?').bind(body.label || cur.label, body.description ?? cur.description, mod, name).run();
     return json({ ok: true });
   }
   throw new HttpError(405, '不支援的方法');
