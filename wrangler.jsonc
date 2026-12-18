@@ -1,0 +1,18 @@
+{
+  "name": "coffee-crm",
+  "main": "src/index.js",
+  "compatibility_date": "2025-09-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "coffee-crm",
+      "database_id": "請在部署前執行 wrangler d1 create coffee-crm 後，把產生的 id 貼在這裡"
+    }
+  ],
+  "ai": { "binding": "AI" }
+}

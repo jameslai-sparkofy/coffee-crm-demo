@@ -1,0 +1,18 @@
+{
+  "name": "coffee-crm-demo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "教學用輕量 CRM：小時光咖啡店。Cloudflare Workers + D1 + Workers AI。",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:noai": "wrangler dev --config wrangler.local.jsonc",
+    "db:local": "wrangler d1 migrations apply coffee-crm --local --config wrangler.local.jsonc",
+    "db:remote": "wrangler d1 migrations apply coffee-crm --remote",
+    "deploy": "wrangler deploy",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

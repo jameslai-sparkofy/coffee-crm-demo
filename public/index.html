@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小時光咖啡店 CRM（教學示範）</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <strong>小時光咖啡店 CRM</strong>
+  <nav id="nav"></nav>
+  <span class="spacer"></span>
+  <label class="role">示範身分
+    <select id="role"><option value="clerk">店員</option><option value="manager">店長</option></select>
+  </label>
+</header>
+<div class="banner">教學示範：身分切換不是正式登入，任何人都能切。資料可能被其他學員改動。</div>
+<div class="layout">
+  <main id="main"></main>
+  <aside id="ai" class="ai">
+    <h3>AI 助理</h3>
+    <p class="hint" id="ai-context">開一筆資料，AI 就會讀這一筆。</p>
+    <div id="ai-log" class="ai-log"></div>
+    <div class="ai-box">
+      <input id="ai-input" placeholder="問目前這筆，例如：他最近買了什麼？">
+      <button id="ai-ask">問</button>
+    </div>
+    <div class="ai-box">
+      <input id="ai-draft-input" placeholder="開單草稿：王小明外送兩杯大拿鐵">
+      <button id="ai-draft">草稿</button>
+    </div>
+    <div id="ai-draft-card"></div>
+  </aside>
+</div>
+<script src="app.js" type="module"></script>
+</body>
+</html>
