@@ -37,7 +37,7 @@
 
 1. 登入後點右上角名字 → **MCP 設定** → 建立金鑰（只顯示一次）。
 2. 在本機專案終端機執行設定頁提供的 Claude Code 指令，再用 `claude mcp list` 確認 Connected。金鑰不要貼進對話或投影。
-3. 在同一專案開新工作階段，請 Claude 用 `describe_schema` 列出物件。桌機自訂連接器的雲端備案見 [課堂步驟](docs/classroom.md)。
+3. 在同一專案開新工作階段，請 Claude 用 `describe_schema` 列出物件。桌機自訂連接器也能在本機工作階段使用，詳見 [課堂步驟](docs/classroom.md)。
 
    一般工具：`describe_schema`、`list_records`、`get_record`、`search_knowledge`、`create_record`、`update_record`、`delete_record`（要帶 `confirm=true`，Claude 會先問你；一樣受刪除權限與「有資料指向它就不能刪」的限制）。
    **管理者金鑰另外能改架構**：`create_object`、`add_field`、`add_rule`、`set_object_permission`、`set_field_group_permission`、`create_role`、`create_department`、`create_user`、`update_user`、`list_users`、`describe_access`（跟後台同一組函式、同一個管理者檢查，並留稽核紀錄；非管理者呼叫一律被拒絕）。完整課堂流程見 [docs/classroom.md](docs/classroom.md)。
