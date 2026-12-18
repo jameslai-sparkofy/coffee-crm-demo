@@ -30,5 +30,7 @@ export function checkPassword(password) {
   return null;
 }
 
-export const normEmail = (e) => String(e || '').trim().toLowerCase();
-export const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+// 手機：去掉空白與連字號，保留數字與開頭的 +
+export const normPhone = (p) => String(p || '').replace(/[\s-]/g, '');
+export const validPhone = (p) => /^\+?\d{8,15}$/.test(p);
+export const lastSix = (p) => p.replace(/\D/g, '').slice(-6);

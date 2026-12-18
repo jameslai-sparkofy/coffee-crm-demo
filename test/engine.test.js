@@ -105,3 +105,37 @@ test('被指向的資料能找出引用，避免變孤兒', () => {
   const m2 = { ...m, fields: m.fields.map((x) => (x.name === 'items' ? { ...x, options: [{ name: 'drink', type: 'link', link_to: 'drink' }] } : x)) };
   assert.equal(findReferences(m2, 'drink', 4, rows).length, 1);
 });
+
+// ===== 元件（欄位類型）驗證 =====
+const typesMeta = {
+  fields: [
+    f('t', 'email', '信箱', 'email'), f('t', 'url', '網址', 'url'), f('t', 'age', '年齡', 'int'),
+    f('t', 'amt', '金額', 'money'), f('t', 'pct', '折扣', 'percent'), f('t', 'day', '日期', 'date'),
+    f('t', 'tm', '時間', 'time'), f('t', 'dt', '日期時間', 'datetime'), f('t', 'dur', '時長', 'duration'),
+    f('t', 'ok', '訂閱', 'bool'),
+  ],
+  rules: [], perms: meta.perms,
+};
+const runT = (incoming) => applyRules({ meta: typesMeta, object: 't', incoming, existing: null, role: 'manager', others: [], linkExists: () => true });
+
+test('每種元件都會驗證格式，錯的會被擋', () => {
+  const bad = runT({ email: 'abc', url: 'ftp://x', age: 1.5, pct: 120, day: '2026/1/1', tm: '25:00', dt: 'x', dur: -3 });
+  for (const label of ['信箱', '網址', '年齡', '折扣', '日期', '時間', '日期時間', '時長']) {
+    assert.ok(bad.errors.some((e) => e.includes(`「${label}」`)), `${label} 應該被擋`);
+  }
+});
+
+test('正確的值會通過，金額取到小數兩位，是否欄位存成布林', () => {
+  const r = runT({ email: 'a@b.co', url: 'https://x.io', age: 30, amt: '12.345', pct: 15, day: '2026-01-02', tm: '09:30', dt: '2026-01-02T09:30', dur: 90, ok: '1' });
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.data.amt, 12.35);
+  assert.equal(r.data.ok, true);
+  assert.equal(runT({}).data.ok, false);
+});
+
+test('子表的格子也套用元件驗證（整數、日期）', () => {
+  const m = { fields: [f('t', 'rows', '明細', 'table', { options: [{ name: 'n', label: '數量', type: 'int' }, { name: 'd', label: '日期', type: 'date' }] })], rules: [], perms: meta.perms };
+  const r = applyRules({ meta: m, object: 't', incoming: { rows: [{ n: 1.5, d: '2026/1/1' }] }, existing: null, role: 'manager', others: [], linkExists: () => true });
+  assert.ok(r.errors.some((e) => e.includes('數量')) && r.errors.some((e) => e.includes('日期')), r.errors.join('|'));
+  assert.deepEqual(applyRules({ meta: m, object: 't', incoming: { rows: [{ n: 2, d: '2026-01-02' }] }, existing: null, role: 'manager', others: [], linkExists: () => true }).errors, []);
+});

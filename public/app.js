@@ -1,8 +1,11 @@
 // 小時光咖啡店 CRM：所有畫面都由「物件、欄位、規則」的設定長出來，不寫死某個物件。
-const S = { role: 'clerk', user: null, meta: null, view: 'customer', cache: {}, form: null, flash: null, admin: { tab: 'fields', object: 'customer' }, aiCtx: null };
+const S = { role: 'clerk', user: null, meta: null, view: 'customer', cache: {}, form: null, flash: null, admin: { tab: 'objects', object: 'customer', otab: 'layout' }, aiCtx: null };
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const TYPE_LABEL = { text: '文字', number: '數字', date: '日期', select: '單選', link: '連結', table: '子表' };
+const TYPE_LABEL = { text: '單行文字', email: '電子郵件', url: '網址', textarea: '多行文字', longtext: '長文字', richtext: '富文字（簡化）', select: '單選', int: '整數', number: '數字', money: '金額', percent: '百分比', date: '日期', time: '時間', datetime: '日期時間', duration: '時長', bool: '是／否', attachment: '附件（簡化）', link: '關聯：連結', table: '關聯：子表' };
+const PALETTE = ['text', 'email', 'url', 'textarea', 'longtext', 'richtext', 'select', 'int', 'number', 'money', 'percent', 'date', 'time', 'datetime', 'duration', 'bool', 'attachment'];
+const NUM = new Set(['number', 'int', 'money', 'percent', 'duration']);
+const TYPE_HINT = { text: '一行字，例如姓名', email: '會檢查格式', url: '要以 http(s):// 開頭', textarea: '幾行文字，例如備註', longtext: '很長的文字，例如會議紀錄', richtext: '簡化版：純文字框，沒有排版工具列', select: '從固定選項選一個', int: '只能填整數，例如年齡', number: '一般數字，可有小數', money: '金額，自動取到小數兩位', percent: '0 到 100', date: '年-月-日', time: '時:分', datetime: '日期加時間', duration: '分鐘數', bool: '勾選，是或否', attachment: '簡化版：只記檔名，不真的上傳' };
 const KIND_LABEL = { unique: '唯一性', cond_required: '條件必填', layout: '布局', transition: '狀態轉換', sum_product: '子表彙總' };
 
 async function api(path, method = 'GET', body) {
@@ -28,6 +31,13 @@ function recLabel(obj, id) {
 const cellText = (f, v) => {
   if (f.type === 'link') return esc(recLabel(f.link_to, v));
   if (f.type === 'table') return `${(v || []).length} 筆`;
+  if (f.type === 'bool') return v ? '是' : '否';
+  if (v === '' || v === undefined || v === null) return '';
+  if (f.type === 'money') return esc(Number(v).toLocaleString());
+  if (f.type === 'percent') return esc(v) + '%';
+  if (f.type === 'duration') return esc(v) + ' 分';
+  if (f.type === 'datetime') return esc(String(v).replace('T', ' '));
+  if (['textarea', 'longtext', 'richtext'].includes(f.type)) return esc(String(v).replace(/\s+/g, ' ').slice(0, 24)) + (String(v).length > 24 ? '…' : '');
   return esc(v);
 };
 
@@ -63,6 +73,7 @@ function go(view) {
 }
 function render() {
   renderNav();
+  $('#layout').classList.toggle('noai', ['admin', '_mcp', '_pw'].includes(S.view));
   $('#ai-context').textContent = S.aiCtx ? `AI 正在讀：${objLabel(S.aiCtx.object)} #${S.aiCtx.id}` : '開一筆資料，AI 就會讀這一筆。';
   if (S.view === '_mcp') return renderMcp();
   if (S.view === '_pw') return renderPw();
@@ -85,80 +96,146 @@ function renderList() {
   document.querySelectorAll('tr.click').forEach((tr) => (tr.onclick = () => openForm(o, Number(tr.dataset.id))));
 }
 
+// ---------- 布局：畫面怎麼排 ----------
+// 沒有放進任何分組、也沒被隱藏的欄位，一律放到最後的「未分配的欄位」，不會憑空消失。
+function effectiveLayout(object, forDesigner) {
+  const fs = fieldsOf(object).filter((f) => forDesigner || f.readable);
+  const L = (S.meta.layouts || {})[object];
+  const names = new Set(fs.map((f) => f.name));
+  const seen = new Set();
+  const groups = ((L && L.groups) || []).map((g) => ({
+    label: g.label,
+    items: (g.items || []).filter((it) => {
+      if (typeof it === 'object') return true;
+      if (!names.has(it) || seen.has(it)) return false;
+      seen.add(it); return true;
+    }),
+  }));
+  const hidden = ((L && L.hidden) || []).filter((n) => names.has(n) && !seen.has(n));
+  const loose = fs.filter((f) => !seen.has(f.name) && !hidden.includes(f.name)).map((f) => f.name);
+  if (!groups.length && !loose.length) groups.push({ label: '基本資料', items: [] });
+  if (loose.length) groups.push({ label: groups.length ? '未分配的欄位' : '基本資料', items: loose });
+  return { columns: (L && L.columns) === 1 ? 1 : 2, groups, hidden };
+}
+
 function openForm(object, id, prefill) {
   const base = id ? { ...S.cache[object].find((r) => r.id === id) } : {};
   const data = { ...base, ...(prefill || {}) };
-  for (const f of fieldsOf(object)) if (!(f.name in data)) data[f.name] = f.type === 'table' ? [] : id ? '' : f.default_value || '';
+  for (const f of fieldsOf(object)) {
+    if (!(f.name in data)) data[f.name] = f.type === 'table' ? [] : f.type === 'bool' ? false : id ? '' : f.default_value || '';
+  }
   computeSums(object, data);
+  applyDefaults(object, data);
   S.form = { object, id, data, errors: [] };
   S.aiCtx = id ? { object, id } : null;
   render();
 }
 
+// 主要分類的預設值：新增時，選了分類就把該分類的預設值帶進空欄位
+function applyDefaults(object, data) {
+  if (S.form && S.form.id) return;
+  for (const r of S.meta.rules.filter((x) => x.object === object && x.enabled && x.kind === 'layout')) {
+    const d = ((r.config.defaults || {})[data[r.config.when_field]]) || {};
+    for (const [k, v] of Object.entries(d)) if (data[k] === '' || data[k] === undefined) data[k] = v;
+  }
+}
+
 function renderForm() {
   const { object, id, data, errors } = S.form;
   const { hidden, required } = layoutState(object, data);
-  const fs = fieldsOf(object).filter((f) => f.readable && !hidden.has(f.name));
+  const lay = effectiveLayout(object);
+  const byName = Object.fromEntries(fieldsOf(object).map((f) => [f.name, f]));
+  const cards = lay.groups.map((g) => {
+    const cells = g.items.map((it) => {
+      if (typeof it === 'object') return `<div class="note-item">${esc(it.note)}</div>`;
+      const f = byName[it];
+      if (!f || hidden.has(f.name)) return '';
+      return fieldRow(f, data, required.has(f.name), lay.columns);
+    }).filter(Boolean);
+    if (!cells.length) return '';
+    return `<section class="gcard"><h4>${esc(g.label)}</h4><div class="ggrid c${lay.columns}">${cells.join('')}</div></section>`;
+  }).join('');
+  const rec = id ? S.cache[object].find((r) => r.id === id) : null;
   $('#main').innerHTML = `
     <div class="bar"><h2>${id ? '編輯' : '新增'}${esc(objLabel(object))}${id ? ' #' + id : ''}</h2></div>
-    <div class="form">
-      ${errors.length ? `<div class="errors">${errors.map((e) => `<div>${esc(e)}</div>`).join('')}</div>` : ''}
-      ${fs.map((f) => fieldRow(f, data, required.has(f.name))).join('')}
-      <div class="bar">
-        <button class="btn" id="save">儲存</button>
-        <button class="btn ghost" id="back">返回</button>
-        ${id && S.role === 'manager' ? '<button class="btn danger" id="del">刪除</button>' : ''}
-      </div>
-      ${id ? `<div class="muted">最後修改：${esc(S.cache[object].find((r) => r.id === id)?.updated_by)}　${esc(S.cache[object].find((r) => r.id === id)?.updated_at)}</div>` : ''}
-    </div>`;
+    ${errors.length ? `<div class="errors">${errors.map((e) => `<div>${esc(e)}</div>`).join('')}</div>` : ''}
+    <div class="formwrap">${cards}</div>
+    <div class="bar">
+      <button class="btn" id="save">儲存</button>
+      <button class="btn ghost" id="back">返回</button>
+      ${id && S.role === 'manager' ? '<button class="btn danger" id="del">刪除</button>' : ''}
+    </div>
+    ${rec ? `<div class="muted">最後修改：${esc(rec.updated_by)}　${esc(rec.updated_at)}</div>` : ''}
+    ${S.role === 'manager' ? `<div class="muted">想改這個畫面的排法？到「後台設定 → 對象管理 → ${esc(objLabel(object))} → 布局」。</div>` : ''}`;
   bindForm();
 }
 
-function fieldRow(f, data, req) {
+const inputType = { int: 'number', number: 'number', money: 'number', percent: 'number', duration: 'number', date: 'date', time: 'time', datetime: 'datetime-local', email: 'email', url: 'url' };
+function controlHtml(f, v, ro, attrs) {
+  const dis = ro ? 'disabled' : '';
+  if (f.type === 'select') return `<select ${attrs} ${dis}><option value=""></option>${f.options.map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+  if (f.type === 'link') return `<select ${attrs} ${dis}><option value=""></option>${(S.cache[f.link_to] || []).map((r) => `<option value="${r.id}" ${Number(v) === r.id ? 'selected' : ''}>${esc(recLabel(f.link_to, r.id))}</option>`).join('')}</select>`;
+  if (f.type === 'bool') return `<label class="chk"><input type="checkbox" ${attrs} ${v ? 'checked' : ''} ${dis}> 是</label>`;
+  if (f.type === 'textarea') return `<textarea rows="3" ${attrs} ${dis}>${esc(v)}</textarea>`;
+  if (f.type === 'longtext') return `<textarea rows="7" ${attrs} ${dis}>${esc(v)}</textarea>`;
+  if (f.type === 'richtext') return `<textarea rows="5" ${attrs} ${dis}>${esc(v)}</textarea>`;
+  const step = f.type === 'int' || f.type === 'duration' ? 'step="1"' : f.type === 'money' ? 'step="0.01"' : f.type === 'percent' ? 'min="0" max="100" step="any"' : f.type === 'number' ? 'step="any"' : '';
+  const val = f.type === 'datetime' ? String(v ?? '').slice(0, 16) : v;
+  const suffix = f.type === 'percent' ? ' %' : f.type === 'duration' ? ' 分鐘' : '';
+  return `<input ${attrs} type="${inputType[f.type] || 'text'}" ${step} value="${esc(val)}" ${ro ? 'disabled class="lock"' : ''}>${suffix}`;
+}
+
+function fieldRow(f, data, req, cols) {
   const ro = !f.writable;
   const mark = f.required || req ? '<span class="req">*</span>' : '';
-  const v = data[f.name];
   let input;
-  if (f.type === 'select') {
-    input = `<select data-f="${f.name}" ${ro ? 'disabled' : ''}><option value=""></option>${f.options.map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
-  } else if (f.type === 'link') {
-    input = `<select data-f="${f.name}" ${ro ? 'disabled' : ''}><option value=""></option>${(S.cache[f.link_to] || []).map((r) => `<option value="${r.id}" ${Number(v) === r.id ? 'selected' : ''}>${esc(recLabel(f.link_to, r.id))}</option>`).join('')}</select>`;
-  } else if (f.type === 'table') {
-    input = tableEditor(f, v || [], ro);
-  } else {
-    input = `<input data-f="${f.name}" type="${f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text'}" value="${esc(v)}" ${ro ? 'disabled class="lock"' : ''}>`;
-  }
-  const note = f.readonly ? '<div class="muted">由規則自動計算</div>' : f.perm_group > 0 ? '<div class="muted">敏感欄位（欄位組 ' + f.perm_group + '）</div>' : '';
-  return `<div class="row"><label class="l">${esc(f.label)} ${mark}</label><div>${input}${note}</div></div>`;
+  if (f.type === 'table') input = tableEditor(f, data[f.name] || [], ro);
+  else input = controlHtml(f, data[f.name], ro, `data-f="${f.name}"`);
+  const notes = [];
+  if (f.readonly) notes.push('由規則自動計算');
+  else if (f.perm_group > 0) notes.push('敏感欄位（欄位組 ' + f.perm_group + '）');
+  if (f.type === 'richtext' || f.type === 'attachment') notes.push(TYPE_HINT[f.type]);
+  const wide = ['table', 'longtext', 'richtext', 'textarea'].includes(f.type) || cols === 1;
+  return `<div class="frow ${wide ? 'wide' : ''}"><label class="l">${esc(f.label)} ${mark}</label><div>${input}${notes.map((n) => `<div class="muted">${esc(n)}</div>`).join('')}</div></div>`;
 }
 
 function tableEditor(f, rows, ro) {
   const head = f.options.map((c) => `<th>${esc(c.label)}</th>`).join('');
-  const body = rows.map((r, i) => `<tr>${f.options.map((c) => {
-    if (c.type === 'link') return `<td><select data-t="${f.name}" data-i="${i}" data-c="${c.name}" ${ro ? 'disabled' : ''}><option value=""></option>${(S.cache[c.link_to] || []).map((x) => `<option value="${x.id}" ${Number(r[c.name]) === x.id ? 'selected' : ''}>${esc(recLabel(c.link_to, x.id))}</option>`).join('')}</select></td>`;
-    return `<td><input data-t="${f.name}" data-i="${i}" data-c="${c.name}" type="${c.type === 'number' ? 'number' : 'text'}" value="${esc(r[c.name])}" ${ro ? 'disabled' : ''}></td>`;
-  }).join('')}<td>${ro ? '' : `<button class="btn ghost" data-rm="${f.name}" data-i="${i}">移除</button>`}</td></tr>`).join('');
+  const body = rows.map((r, i) => `<tr>${f.options.map((c) => `<td>${controlHtml(c, r[c.name], ro, `data-t="${f.name}" data-i="${i}" data-c="${c.name}"`)}</td>`).join('')}<td>${ro ? '' : `<button class="btn ghost" data-rm="${f.name}" data-i="${i}">移除</button>`}</td></tr>`).join('');
   return `<table class="subtable"><tr>${head}<th></th></tr>${body}</table>${ro ? '' : `<button class="btn ghost" data-add="${f.name}">加一列</button>`}`;
+}
+
+function readCtl(el) {
+  if (el.type === 'checkbox') return el.checked;
+  return el.value;
 }
 
 function bindForm() {
   const F = S.form;
-  document.querySelectorAll('[data-f]').forEach((el) => (el.onchange = () => { F.data[el.dataset.f] = el.value; computeSums(F.object, F.data); render(); }));
+  const classifiers = new Set(S.meta.rules.filter((r) => r.object === F.object && r.enabled && r.kind === 'layout').map((r) => r.config.when_field));
+  // 只有「會改變畫面」的欄位才重畫；其他欄位只記值，避免輸入到一半、按儲存時畫面被換掉
+  document.querySelectorAll('[data-f]').forEach((el) => (el.onchange = () => {
+    const name = el.dataset.f;
+    F.data[name] = readCtl(el);
+    computeSums(F.object, F.data);
+    if (classifiers.has(name)) { applyDefaults(F.object, F.data); render(); }
+  }));
   document.querySelectorAll('[data-t]').forEach((el) => (el.onchange = () => {
     const f = fieldsOf(F.object).find((x) => x.name === el.dataset.t);
     const col = f.options.find((c) => c.name === el.dataset.c);
     const row = F.data[f.name][Number(el.dataset.i)];
-    row[col.name] = el.value;
+    row[col.name] = readCtl(el);
     // 選了飲品，就把標準價帶進單價（下單當下的價格存在明細裡，之後調價不影響舊單）
     if (col.type === 'link' && col.link_to === 'drink') {
       const d = (S.cache.drink || []).find((x) => x.id === Number(el.value));
       if (d && 'unit_price' in row && d.price !== undefined) row.unit_price = d.price;
     }
-    computeSums(F.object, F.data); render();
+    computeSums(F.object, F.data);
+    render();
   }));
   document.querySelectorAll('[data-add]').forEach((b) => (b.onclick = () => {
     const f = fieldsOf(F.object).find((x) => x.name === b.dataset.add);
-    F.data[f.name].push(Object.fromEntries(f.options.map((c) => [c.name, ''])));
+    F.data[f.name].push(Object.fromEntries(f.options.map((c) => [c.name, c.type === 'bool' ? false : ''])));
     render();
   }));
   document.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = () => { F.data[b.dataset.rm].splice(Number(b.dataset.i), 1); computeSums(F.object, F.data); render(); }));
@@ -189,64 +266,417 @@ async function remove() {
 }
 
 // ---------- 後台 ----------
+const errBox = (e) => `<div class="errors">${errList(e).map((x) => `<div>${esc(x)}</div>`).join('')}</div>`;
+
 async function renderAdmin() {
   const A = S.admin;
-  const tabs = [['fields', '欄位'], ['rules', '規則總覽'], ['perms', '權限'], ['users', '使用者']];
+  const tabs = [['objects', '對象管理'], ['rules', '規則總覽'], ['perms', '權限'], ['users', '使用者']];
   $('#main').innerHTML = `<div class="bar"><h2>後台設定</h2></div>
     <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${A.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${S.flash ? `<div class="ok">${esc(S.flash)}</div>` : ''}<div id="admin-body">載入中…</div>`;
   document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => { A.tab = b.dataset.tab; S.flash = null; renderAdmin(); }));
   try {
-    if (A.tab === 'fields') await adminFields();
+    if (A.tab === 'objects') await adminObjects();
     else if (A.tab === 'rules') adminRules();
     else if (A.tab === 'users') await adminUsers();
     else adminPerms();
-  } catch (e) { $('#admin-body').innerHTML = `<div class="errors">${errList(e).map((x) => `<div>${esc(x)}</div>`).join('')}</div>`; }
+  } catch (e) { $('#admin-body').innerHTML = errBox(e); }
 }
 async function adminAct(fn, okMsg) {
   try { await fn(); S.flash = okMsg; await refresh(); renderAdmin(); }
-  catch (e) { $('#admin-body').insertAdjacentHTML('afterbegin', `<div class="errors">${errList(e).map((x) => `<div>${esc(x)}</div>`).join('')}</div>`); }
+  catch (e) { $('#admin-body').insertAdjacentHTML('afterbegin', errBox(e)); }
 }
 
-async function adminFields() {
+// ===== 對象管理 =====
+async function adminObjects() {
   const A = S.admin;
-  const all = (await api('fields')).filter((f) => f.object === A.object);
-  $('#admin-body').innerHTML = `
-    <div class="bar"><label>物件 <select id="obj">${S.meta.objects.map((o) => `<option value="${o.name}" ${o.name === A.object ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label></div>
-    <table><tr><th>畫面名稱</th><th>API Name</th><th>類型</th><th>權限組</th><th>必填</th><th>啟用</th><th>最後修改</th></tr>
+  if (!S.meta.objects.some((o) => o.name === A.object)) A.object = S.meta.objects[0].name;
+  const o = S.meta.objects.find((x) => x.name === A.object);
+  const otabs = [['fields', '欄位列表'], ['relations', '關聯'], ['layout', '布局'], ['primary', '主要分類（布局規則）']];
+  $('#admin-body').innerHTML = `<div class="om">
+    <aside class="om-list">${S.meta.objects.map((x) => `<button data-o="${x.name}" class="${x.name === A.object ? 'on' : ''}"><b>${esc(x.label)}</b><small>${esc(x.name)}・${esc(x.kind)}</small></button>`).join('')}
+      <button class="ghost" id="o-new">＋ 新增物件</button></aside>
+    <section class="om-main">
+      <div class="obj-head"><h3>${esc(o.label)} <small>${esc(o.name)}</small></h3><p class="muted">${esc(o.description || '（還沒有說明）')}</p></div>
+      <div class="tabs sub">${otabs.map(([k, l]) => `<button data-ot="${k}" class="${A.otab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div id="om-body"></div></section></div>`;
+  document.querySelectorAll('[data-o]').forEach((b) => (b.onclick = () => { A.object = b.dataset.o; S.designer = null; S.primary = null; renderAdmin(); }));
+  document.querySelectorAll('[data-ot]').forEach((b) => (b.onclick = () => { A.otab = b.dataset.ot; S.flash = null; renderAdmin(); }));
+  $('#o-new').onclick = newObjectForm;
+  if (A.otab === 'fields') await omFields(o);
+  else if (A.otab === 'relations') omRelations(o);
+  else if (A.otab === 'layout') omLayout(o);
+  else omPrimary(o);
+}
+
+function newObjectForm() {
+  $('#om-body').innerHTML = `<div class="form"><h3>新增物件</h3>
+    <div class="row"><label class="l">畫面名稱</label><input id="no-label" placeholder="例如：優惠券"></div>
+    <div class="row"><label class="l">API Name</label><input id="no-name" placeholder="小寫英文，例如 coupon"></div>
+    <div class="row"><label class="l">種類</label><select id="no-kind"><option>主檔</option><option>單據</option></select></div>
+    <div class="row"><label class="l">說明</label><input id="no-desc"></div>
+    <div id="no-err"></div><button class="btn" id="no-go">建立物件</button>
+    <p class="muted">新物件會先有一個「名稱」欄位。接著到「布局」把需要的元件拖進來。</p></div>`;
+  $('#no-go').onclick = async () => {
+    try {
+      const name = $('#no-name').value.trim();
+      await api('objects', 'POST', { name, label: $('#no-label').value.trim(), kind: $('#no-kind').value, description: $('#no-desc').value });
+      S.admin.object = name; S.admin.otab = 'layout'; S.designer = null; S.flash = '物件已建立';
+      await refresh(); renderAdmin();
+    } catch (e) { $('#no-err').innerHTML = errBox(e); }
+  };
+}
+
+// ---- 欄位列表 ----
+async function omFields(o) {
+  const all = (await api('fields')).filter((f) => f.object === o.name);
+  $('#om-body').innerHTML = `
+    <table><tr><th>畫面名稱</th><th>API Name</th><th>元件</th><th>權限組</th><th>必填</th><th>啟用</th><th>最後修改</th></tr>
     ${all.map((f) => `<tr>
       <td><input data-id="${f.id}" data-k="label" value="${esc(f.label)}"></td>
-      <td><code>${esc(f.name)}</code></td><td>${TYPE_LABEL[f.type]}</td>
+      <td><code>${esc(f.name)}</code></td><td>${TYPE_LABEL[f.type] || f.type}${f.link_to ? `（→ ${esc(objLabel(f.link_to))}）` : ''}</td>
       <td><select data-id="${f.id}" data-k="perm_group">${[0, 1, 2].map((g) => `<option ${f.perm_group === g ? 'selected' : ''}>${g}</option>`).join('')}</select></td>
       <td><input type="checkbox" data-id="${f.id}" data-k="required" ${f.required ? 'checked' : ''}></td>
       <td><input type="checkbox" data-id="${f.id}" data-k="enabled" ${f.enabled ? 'checked' : ''}> ${f.enabled ? '' : '<span class="tag off">已停用</span>'}</td>
       <td class="muted">${esc(f.updated_by || '')} ${esc(f.updated_at || '')}</td></tr>`).join('')}
     </table>
-    <div class="form"><h3>新增欄位</h3>
-      <div class="row"><label class="l">畫面名稱</label><input id="nf-label"></div>
-      <div class="row"><label class="l">API Name</label><input id="nf-name" placeholder="小寫英文，例如 birthday"></div>
-      <div class="row"><label class="l">類型</label><select id="nf-type">${['text', 'number', 'date', 'select', 'link'].map((t) => `<option value="${t}">${TYPE_LABEL[t]}</option>`).join('')}</select></div>
-      <div class="row" id="nf-opt-row" style="display:none"><label class="l">選項</label><input id="nf-options" placeholder="用逗號分開，例如 紅,綠,藍"></div>
-      <div class="row" id="nf-link-row" style="display:none"><label class="l">連到</label><select id="nf-link">${S.meta.objects.map((o) => `<option value="${o.name}">${esc(o.label)}</option>`).join('')}</select></div>
-      <div class="row"><label class="l">權限組</label><select id="nf-group"><option>0</option><option>1</option></select></div>
-      <div class="row"><label class="l">必填</label><input type="checkbox" id="nf-req" style="width:auto"></div>
-      <button class="btn" id="nf-add">新增欄位</button>
-      <p class="muted">欄位只能停用、不能刪除：舊資料還在，刪了報表會對不上。API Name 與類型建立後就不能改。</p>
-    </div>`;
-  $('#obj').onchange = (e) => { A.object = e.target.value; renderAdmin(); };
+    <p class="muted">欄位只能停用、不能刪除：舊資料還在，刪了報表會對不上。API Name 與元件建立後不能改。</p>
+    <div id="creator"></div>`;
   document.querySelectorAll('[data-id]').forEach((el) => (el.onchange = () => {
     const k = el.dataset.k;
     const val = el.type === 'checkbox' ? el.checked : k === 'perm_group' ? Number(el.value) : el.value;
     adminAct(() => api('fields/' + el.dataset.id, 'PUT', { [k]: val }), '欄位已更新');
   }));
-  $('#nf-type').onchange = () => {
-    $('#nf-opt-row').style.display = $('#nf-type').value === 'select' ? '' : 'none';
-    $('#nf-link-row').style.display = $('#nf-type').value === 'link' ? '' : 'none';
+  fieldCreator($('#creator'), o.name, { onCreated: async () => { S.flash = '欄位已新增'; await refresh(); renderAdmin(); } });
+}
+
+// ---- 新增欄位（欄位列表與布局設計器共用）----
+const SUB_TYPES = ['text', 'int', 'number', 'money', 'percent', 'date', 'time', 'duration', 'bool', 'link'];
+function fieldCreator(host, object, opts = {}) {
+  const st = { type: opts.type || 'text', label: '', name: '', options: '', link_to: S.meta.objects[0].name, required: false, group: 0, cols: [{ name: '', label: '', type: 'text', link_to: S.meta.objects[0].name }], err: '' };
+  const draw = () => {
+    host.innerHTML = `<div class="form creator"><h3>新增欄位</h3>
+      ${st.err}
+      <div class="row"><label class="l">元件</label><select id="c-type">${[...PALETTE, 'link', 'table'].map((t) => `<option value="${t}" ${st.type === t ? 'selected' : ''}>${TYPE_LABEL[t]}</option>`).join('')}</select></div>
+      <div class="muted hint">${esc(st.type === 'link' ? '連到另一個獨立物件（例如訂單的顧客）。對方有自己的編號與頁面。' : st.type === 'table' ? '明細列住在這筆資料裡，沒有自己的編號（例如訂單的明細）。' : TYPE_HINT[st.type])}</div>
+      <div class="row"><label class="l">畫面名稱</label><input id="c-label" value="${esc(st.label)}"></div>
+      <div class="row"><label class="l">API Name</label><input id="c-name" value="${esc(st.name)}" placeholder="小寫英文，例如 birthday"></div>
+      ${st.type === 'select' ? `<div class="row"><label class="l">選項</label><input id="c-options" value="${esc(st.options)}" placeholder="用逗號分開，例如 紅,綠,藍"></div>` : ''}
+      ${st.type === 'link' ? `<div class="row"><label class="l">連到</label><select id="c-link">${S.meta.objects.map((x) => `<option value="${x.name}" ${st.link_to === x.name ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></div>` : ''}
+      ${st.type === 'table' ? `<div class="row"><label class="l">子表欄位</label><div>${st.cols.map((c, i) => `<div class="colrow">
+          <input data-ci="${i}" data-ck="name" value="${esc(c.name)}" placeholder="api_name" style="width:110px">
+          <input data-ci="${i}" data-ck="label" value="${esc(c.label)}" placeholder="畫面名稱" style="width:110px">
+          <select data-ci="${i}" data-ck="type">${SUB_TYPES.map((t) => `<option value="${t}" ${c.type === t ? 'selected' : ''}>${TYPE_LABEL[t]}</option>`).join('')}</select>
+          ${c.type === 'link' ? `<select data-ci="${i}" data-ck="link_to">${S.meta.objects.map((x) => `<option value="${x.name}" ${c.link_to === x.name ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>` : ''}
+          <button class="btn ghost" data-cdel="${i}">移除</button></div>`).join('')}
+          <button class="btn ghost" id="c-addcol">加一個欄位</button></div></div>` : ''}
+      <div class="row"><label class="l">必填</label><input type="checkbox" id="c-req" ${st.required ? 'checked' : ''} style="width:auto"></div>
+      <div class="row"><label class="l">權限組</label><select id="c-group"><option value="0" ${st.group === 0 ? 'selected' : ''}>0（基本）</option><option value="1" ${st.group === 1 ? 'selected' : ''}>1（敏感）</option></select></div>
+      <button class="btn" id="c-go">建立欄位</button> ${opts.onCancel ? '<button class="btn ghost" id="c-cancel">取消</button>' : ''}</div>`;
+    const sync = () => {
+      st.label = host.querySelector('#c-label').value; st.name = host.querySelector('#c-name').value; st.required = host.querySelector('#c-req').checked; st.group = Number(host.querySelector('#c-group').value);
+      if (host.querySelector('#c-options')) st.options = host.querySelector('#c-options').value;
+      if (host.querySelector('#c-link')) st.link_to = host.querySelector('#c-link').value;
+    };
+    host.querySelectorAll('input,select').forEach((el) => el.addEventListener('change', () => {
+      if (el.dataset.ci !== undefined) { st.cols[Number(el.dataset.ci)][el.dataset.ck] = el.value; if (el.dataset.ck === 'type') { sync(); draw(); } return; }
+      sync();
+      if (el.id === 'c-type') { st.type = el.value; draw(); }
+    }));
+    host.querySelectorAll('[data-cdel]').forEach((b) => (b.onclick = () => { sync(); st.cols.splice(Number(b.dataset.cdel), 1); draw(); }));
+    if (host.querySelector('#c-addcol')) host.querySelector('#c-addcol').onclick = () => { sync(); st.cols.push({ name: '', label: '', type: 'text', link_to: S.meta.objects[0].name }); draw(); };
+    if (host.querySelector('#c-cancel')) host.querySelector('#c-cancel').onclick = opts.onCancel;
+    host.querySelector('#c-go').onclick = async () => {
+      sync();
+      try {
+        await api('fields', 'POST', {
+          object, type: st.type, label: st.label.trim(), name: st.name.trim(), required: st.required, perm_group: st.group,
+          options: st.options.split(',').map((x) => x.trim()).filter(Boolean), link_to: st.link_to,
+          columns: st.type === 'table' ? st.cols.map((c) => ({ ...c, link_to: c.type === 'link' ? c.link_to : undefined })) : undefined,
+        });
+        await opts.onCreated(st.name.trim());
+      } catch (e) { st.err = errBox(e); draw(); }
+    };
   };
-  $('#nf-add').onclick = () => adminAct(() => api('fields', 'POST', {
-    object: A.object, label: $('#nf-label').value.trim(), name: $('#nf-name').value.trim(), type: $('#nf-type').value,
-    options: $('#nf-options').value.split(','), link_to: $('#nf-link').value, perm_group: Number($('#nf-group').value), required: $('#nf-req').checked,
-  }), '欄位已新增');
+  draw();
+}
+
+// ---- 關聯：連結 vs 子表 ----
+function omRelations(o) {
+  const out = []; const inc = [];
+  for (const f of S.meta.fields) {
+    if (f.object === o.name) {
+      if (f.type === 'link') out.push({ field: f.label, kind: '連結', to: f.link_to });
+      if (f.type === 'table') {
+        out.push({ field: f.label, kind: '子表', cols: f.options });
+        for (const c of f.options) if (c.type === 'link') out.push({ field: `${f.label} 的 ${c.label}`, kind: '連結', to: c.link_to, sub: true });
+      }
+    } else {
+      if (f.type === 'link' && f.link_to === o.name) inc.push({ obj: f.object, field: f.label, kind: '連結', fname: f.name });
+      if (f.type === 'table') for (const c of f.options) if (c.type === 'link' && c.link_to === o.name) inc.push({ obj: f.object, field: `${f.label} 的 ${c.label}`, kind: '子表欄位', fname: f.name, col: c.name });
+    }
+  }
+  const rec = (S.cache[o.name] || [])[0];
+  const refCount = (x) => !rec ? 0 : (S.cache[x.obj] || []).filter((r) => x.col ? (r[x.fname] || []).some((row) => Number(row[x.col]) === rec.id) : Number(r[x.fname]) === rec.id).length;
+  const subEx = S.meta.fields.filter((f) => f.object === o.name && f.type === 'table').map((f) => {
+    const r = (S.cache[o.name] || []).find((x) => (x[f.name] || []).length);
+    if (!r) return '';
+    return `<div class="ex"><b>子表範例：</b>${esc(o.label)} #${r.id} 的「${esc(f.label)}」有 ${r[f.name].length} 列。這些列沒有自己的編號，只存在這筆${esc(o.label)}裡；刪掉這筆${esc(o.label)}，它們一起消失。
+      <table class="subtable"><tr>${f.options.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr>${r[f.name].map((row) => `<tr>${f.options.map((c) => `<td>${cellText(c, row[c.name])}</td>`).join('')}</tr>`).join('')}</table></div>`;
+  }).join('');
+  const linkEx = out.filter((x) => x.kind === '連結' && !x.sub).map((x) => {
+    const f = S.meta.fields.find((y) => y.object === o.name && y.label === x.field);
+    const r = (S.cache[o.name] || []).find((q) => q[f.name]);
+    if (!r) return '';
+    return `<div class="ex"><b>連結範例：</b>${esc(o.label)} #${r.id} 的「${esc(x.field)}」存的是${esc(objLabel(x.to))}的編號 ${r[f.name]}（${esc(recLabel(x.to, r[f.name]))}）。${esc(objLabel(x.to))}是獨立的資料，有自己的頁面，也可以被別的單指向。</div>`;
+  }).join('');
+  $('#om-body').innerHTML = `
+    <div class="cmp">
+      <div class="cmpcard"><h4>關聯：連結</h4><p>兩個<strong>獨立物件</strong>，A 的欄位存 B 的編號。</p><ul>
+        <li>B 有自己的編號、頁面、列表</li><li>B 可以被很多張單指向</li><li>刪 B 之前，要先處理指向它的資料</li></ul>
+        <p class="muted">例：點數異動 → 顧客；預訂項目 → 活動預訂</p></div>
+      <div class="cmpcard"><h4>關聯：子表</h4><p>明細列<strong>住在主單裡</strong>，不是獨立物件。</p><ul>
+        <li>明細沒有自己的編號</li><li>不能單獨列表，也不會被別的單指向</li><li>主單刪掉，明細一起消失</li></ul>
+        <p class="muted">例：訂單 → 訂單明細；元件展示 → 待辦</p></div>
+    </div>
+    <table class="cmptable"><tr><th></th><th>連結（獨立物件）</th><th>子表（住在主單裡）</th></tr>
+      <tr><td>有自己的編號？</td><td>有</td><td>沒有</td></tr>
+      <tr><td>能單獨列表、搜尋？</td><td>能</td><td>不能</td></tr>
+      <tr><td>能被別的物件指向？</td><td>能</td><td>不能</td></tr>
+      <tr><td>刪掉主單時</td><td>明細還在（所以要先處理）</td><td>一起刪掉</td></tr>
+      <tr><td>適合</td><td>會被多處引用、有自己生命週期</td><td>只是這張單的內容</td></tr></table>
+    <p class="muted">同一件事可以兩種做：<strong>訂單</strong>的明細用「子表」，<strong>活動預訂</strong>的項目用「連結」（獨立的預訂項目物件）。兩邊都打開比比看。</p>
+    <h4>${esc(o.label)} 指向誰</h4>
+    ${out.length ? `<table><tr><th>欄位</th><th>做法</th><th>對象</th></tr>${out.map((x) => `<tr><td>${esc(x.field)}</td><td><span class="tag ${x.kind === '子表' ? 'sub' : ''}">${x.kind}</span></td><td>${x.kind === '子表' ? '（住在這裡面）' : esc(objLabel(x.to))}</td></tr>`).join('')}</table>` : '<p class="muted">沒有。</p>'}
+    <h4>誰指向${esc(o.label)}</h4>
+    ${inc.length ? `<table><tr><th>物件</th><th>欄位</th><th>做法</th>${rec ? `<th>指向「${esc(recLabel(o.name, rec.id))}」的筆數</th>` : ''}</tr>${inc.map((x) => `<tr><td>${esc(objLabel(x.obj))}</td><td>${esc(x.field)}</td><td><span class="tag ${x.kind === '子表欄位' ? 'sub' : ''}">${x.kind}</span></td>${rec ? `<td>${refCount(x)}</td>` : ''}</tr>`).join('')}</table>
+      <p class="muted">${esc(o.label)}之所以不能隨便刪，就是因為上面這些資料還指向它。</p>` : '<p class="muted">沒有別的物件指向它，可以隨時刪。</p>'}
+    ${subEx}${linkEx}`;
+}
+
+// ---- 布局設計器 ----
+let DRAG = null;
+const WIDE = new Set(['table', 'longtext', 'richtext', 'textarea']);
+function omLayout(o) {
+  if (!S.designer || S.designer.object !== o.name) {
+    const l = effectiveLayout(o.name, true);
+    S.designer = { object: o.name, columns: l.columns, groups: JSON.parse(JSON.stringify(l.groups)), hidden: [...l.hidden], sel: null, side: 'new', right: 'global', creating: null, dirty: false };
+  }
+  drawDesigner();
+}
+
+function removeItem(D, ref) {
+  for (const g of D.groups) { const i = g.items.indexOf(ref); if (i >= 0) { g.items.splice(i, 1); return { g, i }; } }
+  const h = D.hidden.indexOf(ref); if (h >= 0) D.hidden.splice(h, 1);
+  return null;
+}
+function dropAt(gi, ii) {
+  const D = S.designer; if (!DRAG) return;
+  const d = DRAG; DRAG = null;
+  if (d.kind === 'group') { D.groups.push({ label: `新分組 ${D.groups.length + 1}`, items: [] }); D.dirty = true; return drawDesigner(); }
+  if (d.kind === 'newfield') { D.creating = { type: d.type, gi, ii }; D.right = 'props'; return drawDesigner(); }
+  let item = d.ref;
+  if (d.kind === 'note') item = { note: '說明文字，可以直接改' };
+  const g = D.groups[gi];
+  const at = ii === undefined ? g.items.length : ii;
+  const old = d.kind === 'move' ? removeItem(D, item) : null;
+  const adj = old && old.g === g && old.i < at ? at - 1 : at;
+  g.items.splice(adj, 0, item);
+  D.dirty = true; D.msg = ''; drawDesigner();
+}
+function hideField(name) {
+  const D = S.designer;
+  const f = S.meta.fields.find((x) => x.object === D.object && x.name === name);
+  if (f && f.required && !f.readonly) { D.msg = `「${f.label}」是必填欄位，不能隱藏（隱藏了表單就存不了）。`; return drawDesigner(); }
+  removeItem(D, name); D.hidden.push(name); D.dirty = true; D.msg = ''; drawDesigner();
+}
+
+function drawDesigner() {
+  const D = S.designer;
+  const fs = Object.fromEntries(S.meta.fields.filter((f) => f.object === D.object).map((f) => [f.name, f]));
+  const item = (it, gi, ii) => {
+    if (typeof it === 'object') return `<div class="d-item note wide" draggable="true" data-gi="${gi}" data-ii="${ii}"><span class="grip">⠿</span><input data-note="${gi}:${ii}" value="${esc(it.note)}"><button class="x" data-del="${gi}:${ii}" title="移除">×</button></div>`;
+    const f = fs[it]; if (!f) return '';
+    return `<div class="d-item ${D.sel === it ? 'sel' : ''} ${WIDE.has(f.type) || D.columns === 1 ? 'wide' : ''}" draggable="true" data-gi="${gi}" data-ii="${ii}" data-name="${it}"><span class="grip">⠿</span><span class="nm">${esc(f.label)}${f.required ? '<span class="req">*</span>' : ''}</span><span class="tag ${f.type === 'table' || f.type === 'link' ? 'sub' : ''}">${TYPE_LABEL[f.type]}</span><button class="x" data-hide="${it}" title="隱藏這個欄位">×</button></div>`;
+  };
+  const sel = D.sel ? fs[D.sel] : null;
+  const left = D.side === 'hidden'
+    ? `<div class="d-hidden dz-hide">${D.hidden.length ? D.hidden.map((n) => fs[n] ? `<div class="chip" draggable="true" data-hn="${n}">${esc(fs[n].label)}<span class="tag">${TYPE_LABEL[fs[n].type]}</span></div>` : '').join('') : '<p class="muted">沒有隱藏的欄位。把畫布上的欄位按 × 或拖到這裡，就會隱藏（資料還在）。</p>'}</div>`
+    : `<div class="pal-title">版面元件</div><div class="pal"><div class="pal-i" draggable="true" data-pk="group">欄位分組</div><div class="pal-i" draggable="true" data-pk="note">文字區塊</div></div>
+       <div class="pal-title">一般元件（拖進分組，或點一下）</div><div class="pal">${PALETTE.map((t) => `<div class="pal-i" draggable="true" data-pt="${t}" title="${esc(TYPE_HINT[t])}">${TYPE_LABEL[t]}</div>`).join('')}</div>
+       <div class="pal-title">關聯元件</div><div class="pal"><div class="pal-i rel" draggable="true" data-pt="link" title="連到另一個獨立物件">關聯：連結</div><div class="pal-i rel" draggable="true" data-pt="table" title="明細住在這筆資料裡">關聯：子表</div></div>`;
+  let right;
+  if (D.creating) right = `<div class="r-tabs"><span class="on">新增欄位</span></div><div id="d-creator"></div>`;
+  else right = `<div class="r-tabs"><button data-rt="global" class="${D.right === 'global' ? 'on' : ''}">全局</button><button data-rt="props" class="${D.right === 'props' ? 'on' : ''}">屬性</button></div>` + (D.right === 'global'
+    ? `<div class="r-body"><div class="muted">欄數</div><div class="seg"><button data-col="2" class="${D.columns === 2 ? 'on' : ''}">雙欄</button><button data-col="1" class="${D.columns === 1 ? 'on' : ''}">單欄</button></div>
+       <p class="muted">${Object.keys(fs).length} 個欄位・${D.groups.length} 個分組・${D.hidden.length} 個隱藏</p>
+       <p class="muted">布局只管「怎麼排」。「某個分類才顯示、才必填」是另一件事，在「主要分類」頁設定。</p>
+       <p class="muted">必填欄位不能隱藏，否則新增資料時沒有地方填，存不了。</p></div>`
+    : sel ? `<div class="r-body"><div class="muted">畫面名稱</div><input id="p-label" value="${esc(sel.label)}">
+       <div class="muted">API Name</div><code>${esc(sel.name)}</code>
+       <div class="muted">元件</div><div>${TYPE_LABEL[sel.type]}${sel.link_to ? `（→ ${esc(objLabel(sel.link_to))}）` : ''}</div><div class="muted hint">${esc(TYPE_HINT[sel.type] || '')}</div>
+       <label class="chk"><input type="checkbox" id="p-req" ${sel.required ? 'checked' : ''} ${sel.readonly ? 'disabled' : ''}> 必填</label>
+       <div class="muted">權限組</div><select id="p-group">${[0, 1, 2].map((g) => `<option ${sel.perm_group === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div>`
+      : '<div class="r-body"><p class="muted">點畫布上的欄位，這裡就會出現它的屬性。</p></div>');
+  $('#om-body').innerHTML = `
+    <div class="d-bar"><button class="btn" id="d-save" ${D.dirty ? '' : 'disabled'}>儲存布局</button><button class="btn ghost" id="d-reload">重新讀取</button><span class="muted">${D.dirty ? '有還沒儲存的變更' : '已是最新'}</span></div>
+    ${D.msg ? `<div class="errors"><div>${esc(D.msg)}</div></div>` : ''}
+    <div class="designer">
+      <div class="d-left"><div class="r-tabs"><button data-sd="hidden" class="${D.side === 'hidden' ? 'on' : ''}">隱藏欄位 (${D.hidden.length})</button><button data-sd="new" class="${D.side === 'new' ? 'on' : ''}">新增欄位</button></div>${left}</div>
+      <div class="d-mid"><div class="muted d-count">顯示中 ${D.groups.reduce((n, g) => n + g.items.filter((i) => typeof i === 'string').length, 0)} 個欄位・${D.groups.length} 個分組</div>
+        ${D.groups.map((g, gi) => `<section class="d-group"><div class="d-ghead"><input class="gl" data-gl="${gi}" value="${esc(g.label)}"><span class="gbtn"><button data-gup="${gi}" title="上移">↑</button><button data-gdn="${gi}" title="下移">↓</button><button data-gdel="${gi}" title="刪除分組（欄位會被隱藏）">刪除</button></span></div>
+          <div class="d-zone c${D.columns}" data-gz="${gi}">${g.items.map((it, ii) => item(it, gi, ii)).join('') || '<div class="muted empty">把欄位拖到這裡</div>'}</div></section>`).join('')}
+        <button class="btn ghost" id="d-addgroup">＋ 新增分組</button></div>
+      <div class="d-right">${right}</div>
+    </div>`;
+  bindDesigner(fs);
+}
+
+function bindDesigner(fs) {
+  const D = S.designer;
+  $('#d-save').onclick = async () => {
+    try {
+      await api('layouts/' + D.object, 'PUT', { columns: D.columns, groups: D.groups, hidden: D.hidden });
+      await refresh(); S.designer = null; S.flash = '布局已儲存，表單會立刻照這個排法顯示'; renderAdmin();
+    } catch (e) { D.msg = errList(e).join('；'); drawDesigner(); }
+  };
+  $('#d-reload').onclick = () => { S.designer = null; renderAdmin(); };
+  document.querySelectorAll('[data-sd]').forEach((b) => (b.onclick = () => { D.side = b.dataset.sd; drawDesigner(); }));
+  document.querySelectorAll('[data-rt]').forEach((b) => (b.onclick = () => { D.right = b.dataset.rt; drawDesigner(); }));
+  document.querySelectorAll('[data-col]').forEach((b) => (b.onclick = () => { D.columns = Number(b.dataset.col); D.dirty = true; drawDesigner(); }));
+  $('#d-addgroup').onclick = () => { D.groups.push({ label: `新分組 ${D.groups.length + 1}`, items: [] }); D.dirty = true; drawDesigner(); };
+  document.querySelectorAll('[data-gl]').forEach((el) => (el.onchange = () => { D.groups[Number(el.dataset.gl)].label = el.value; D.dirty = true; drawDesigner(); }));
+  document.querySelectorAll('[data-gup]').forEach((b) => (b.onclick = () => { const i = Number(b.dataset.gup); if (i > 0) { [D.groups[i - 1], D.groups[i]] = [D.groups[i], D.groups[i - 1]]; D.dirty = true; drawDesigner(); } }));
+  document.querySelectorAll('[data-gdn]').forEach((b) => (b.onclick = () => { const i = Number(b.dataset.gdn); if (i < D.groups.length - 1) { [D.groups[i + 1], D.groups[i]] = [D.groups[i], D.groups[i + 1]]; D.dirty = true; drawDesigner(); } }));
+  document.querySelectorAll('[data-gdel]').forEach((b) => (b.onclick = () => {
+    const g = D.groups[Number(b.dataset.gdel)];
+    const req = g.items.filter((n) => typeof n === 'string').map((n) => fs[n]).find((f) => f && f.required && !f.readonly);
+    if (req) { D.msg = `分組裡有必填欄位「${req.label}」，先把它拖到別的分組，再刪除這個分組。`; return drawDesigner(); }
+    D.groups.splice(Number(b.dataset.gdel), 1);
+    for (const n of g.items) if (typeof n === 'string') D.hidden.push(n);
+    D.dirty = true; D.msg = ''; drawDesigner();
+  }));
+  document.querySelectorAll('[data-hide]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); hideField(b.dataset.hide); }));
+  document.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => { const [gi, ii] = b.dataset.del.split(':').map(Number); D.groups[gi].items.splice(ii, 1); D.dirty = true; drawDesigner(); }));
+  document.querySelectorAll('[data-note]').forEach((el) => (el.onchange = () => { const [gi, ii] = el.dataset.note.split(':').map(Number); D.groups[gi].items[ii].note = el.value; D.dirty = true; }));
+  document.querySelectorAll('.d-item[data-name]').forEach((el) => (el.onclick = () => { D.sel = el.dataset.name; D.right = 'props'; D.creating = null; drawDesigner(); }));
+  document.querySelectorAll('.pal-i[data-pt]').forEach((el) => (el.onclick = () => { D.creating = { type: el.dataset.pt, gi: D.groups.length - 1, ii: undefined }; D.right = 'props'; drawDesigner(); }));
+  const lastG = () => D.groups.length - 1;
+  document.querySelector('.pal-i[data-pk=group]')?.addEventListener('click', () => { D.groups.push({ label: `新分組 ${D.groups.length + 1}`, items: [] }); D.dirty = true; drawDesigner(); });
+  document.querySelector('.pal-i[data-pk=note]')?.addEventListener('click', () => { D.groups[lastG()].items.push({ note: '說明文字，可以直接改' }); D.dirty = true; drawDesigner(); });
+  // 拖放
+  document.querySelectorAll('.pal-i[data-pt]').forEach((el) => (el.ondragstart = () => { DRAG = { kind: 'newfield', type: el.dataset.pt }; }));
+  document.querySelector('.pal-i[data-pk=group]')?.addEventListener('dragstart', () => { DRAG = { kind: 'group' }; });
+  document.querySelector('.pal-i[data-pk=note]')?.addEventListener('dragstart', () => { DRAG = { kind: 'note' }; });
+  document.querySelectorAll('.d-item').forEach((el) => {
+    el.ondragstart = (e) => { const gi = Number(el.dataset.gi), ii = Number(el.dataset.ii); DRAG = { kind: 'move', ref: D.groups[gi].items[ii] }; e.dataTransfer?.setData('text/plain', 'x'); };
+    el.ondragover = (e) => { e.preventDefault(); el.classList.add('over'); };
+    el.ondragleave = () => el.classList.remove('over');
+    el.ondrop = (e) => { e.preventDefault(); e.stopPropagation(); dropAt(Number(el.dataset.gi), Number(el.dataset.ii)); };
+  });
+  document.querySelectorAll('.chip[data-hn]').forEach((el) => (el.ondragstart = () => { DRAG = { kind: 'move', ref: el.dataset.hn }; }));
+  document.querySelectorAll('.d-zone').forEach((el) => {
+    el.ondragover = (e) => { e.preventDefault(); el.classList.add('over'); };
+    el.ondragleave = () => el.classList.remove('over');
+    el.ondrop = (e) => { e.preventDefault(); el.classList.remove('over'); dropAt(Number(el.dataset.gz)); };
+  });
+  const hz = document.querySelector('.dz-hide');
+  if (hz) { hz.ondragover = (e) => e.preventDefault(); hz.ondrop = (e) => { e.preventDefault(); const d = DRAG; DRAG = null; if (d && d.kind === 'move' && typeof d.ref === 'string') hideField(d.ref); }; }
+  // 屬性
+  const sel = D.sel && fs[D.sel];
+  if (sel && $('#p-label')) {
+    const put = (body) => adminAct0(() => api('fields/' + sel.id, 'PUT', body));
+    $('#p-label').onchange = () => put({ label: $('#p-label').value });
+    $('#p-req').onchange = () => put({ required: $('#p-req').checked });
+    $('#p-group').onchange = () => put({ perm_group: Number($('#p-group').value) });
+  }
+  if (D.creating) {
+    fieldCreator($('#d-creator'), D.object, {
+      type: D.creating.type,
+      onCancel: () => { D.creating = null; drawDesigner(); },
+      onCreated: async (name) => {
+        const c = D.creating; D.creating = null;
+        const g = D.groups[Math.min(c.gi, D.groups.length - 1)];
+        g.items.splice(c.ii === undefined ? g.items.length : c.ii, 0, name);
+        D.dirty = true; D.sel = name;
+        await refresh(); drawDesigner();
+      },
+    });
+  }
+}
+async function adminAct0(fn) {
+  const D = S.designer;
+  try { await fn(); await refresh(); D.msg = ''; drawDesigner(); } catch (e) { D.msg = errList(e).join('；'); drawDesigner(); }
+}
+
+// ---- 主要分類（布局規則）----
+function omPrimary(o) {
+  const rule = S.meta.rules.find((r) => r.object === o.name && r.kind === 'layout');
+  const selects = fieldsOf(o.name).filter((f) => f.type === 'select');
+  if (!S.primary || S.primary.object !== o.name) {
+    const c = rule ? rule.config : {};
+    S.primary = { object: o.name, when: c.when_field || '', cases: JSON.parse(JSON.stringify(c.cases || {})), defaults: JSON.parse(JSON.stringify(c.defaults || {})), enabled: rule ? !!rule.enabled : true, msg: '' };
+  }
+  const P = S.primary;
+  const cf = selects.find((f) => f.name === P.when);
+  const others = fieldsOf(o.name).filter((f) => f.name !== P.when && f.type !== 'table');
+  const inAny = new Set(Object.values(P.cases).flatMap((c) => c.show || []));
+  $('#om-body').innerHTML = `
+    <div class="pc-head"><h4>${rule ? esc(rule.label) : '還沒有設定主要分類'}</h4>
+      <p class="muted">主要分類＝用一個單選欄位，決定「這筆資料長什麼樣子」：每個分類值各自顯示哪些欄位、哪些必填、預設帶什麼。它是布局之上的一層規則，不是布局本身。</p></div>
+    ${P.msg ? errBox(P.msg) : ''}
+    <div class="pc-cards">
+      <div class="pc-card"><small>決定主要分類的欄位</small>
+        <select id="pc-when"><option value="">（不使用主要分類）</option>${selects.map((f) => `<option value="${f.name}" ${P.when === f.name ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}</select>
+        <code>${esc(P.when || '—')}</code></div>
+      <div class="pc-card"><small>分類值數量</small><b>${cf ? cf.options.length : 0}</b><span class="muted">取自該單選欄位的選項</span></div>
+      <div class="pc-card"><small>只在特定分類出現的欄位</small><b>${inAny.size}</b><span class="muted">沒被任何分類勾選的欄位，永遠顯示</span></div>
+      <div class="pc-card"><small>狀態</small><label class="chk"><input type="checkbox" id="pc-on" ${P.enabled ? 'checked' : ''}> 啟用</label></div>
+    </div>
+    ${cf ? `<h4>各分類值綁定的欄位</h4>
+    <p class="muted">依「${esc(cf.label)}」的值，決定畫面會顯示、變成必填、或預設帶入的欄位。</p>
+    <table class="pc-table"><tr><th>${esc(cf.label)}</th><th>顯示的欄位</th><th>其中必填</th><th>預設值</th></tr>
+    ${cf.options.map((v) => {
+      const c = P.cases[v] || { show: [], required: [] };
+      const d = P.defaults[v] || {};
+      return `<tr><td><b>${esc(v)}</b></td>
+        <td>${others.map((f) => `<label class="chip2 ${c.show.includes(f.name) ? 'on' : ''}"><input type="checkbox" data-pv="${esc(v)}" data-pf="${f.name}" data-pk="show" ${c.show.includes(f.name) ? 'checked' : ''}>${esc(f.label)}</label>`).join('') || '<span class="muted">沒有可選的欄位</span>'}</td>
+        <td>${c.show.map((n) => { const f = fieldsOf(o.name).find((x) => x.name === n); return f ? `<label class="chip2 ${c.required.includes(n) ? 'on' : ''}"><input type="checkbox" data-pv="${esc(v)}" data-pf="${n}" data-pk="required" ${c.required.includes(n) ? 'checked' : ''}>${esc(f.label)}</label>` : ''; }).join('') || '<span class="muted">先勾顯示的欄位</span>'}</td>
+        <td>${c.show.map((n) => { const f = fieldsOf(o.name).find((x) => x.name === n); return f ? `<div class="dv"><span>${esc(f.label)}</span>${controlHtml(f, d[n] ?? '', false, `data-dv="${esc(v)}" data-df="${n}"`)}</div>` : ''; }).join('') || '<span class="muted">—</span>'}</td></tr>`;
+    }).join('')}</table>
+    <div class="pc-note muted">沒被這個分類勾選的欄位，在這個分類下會被清空並隱藏。必填只在欄位被顯示時才檢查。</div>` : '<p class="muted">先選一個單選欄位當主要分類。</p>'}
+    <button class="btn" id="pc-save">儲存</button>`;
+  $('#pc-when').onchange = () => {
+    const w = $('#pc-when').value;
+    if (rule && P.when && w !== P.when && !confirm('換掉分類欄位，原本每個分類值的設定會清空。確定嗎？')) { $('#pc-when').value = P.when; return; }
+    P.when = w; P.cases = {}; P.defaults = {};
+    const f = selects.find((x) => x.name === w); if (f) for (const v of f.options) P.cases[v] = { show: [], required: [] };
+    omPrimary(o);
+  };
+  $('#pc-on').onchange = () => { P.enabled = $('#pc-on').checked; };
+  document.querySelectorAll('[data-pk]').forEach((el) => (el.onchange = () => {
+    const v = el.dataset.pv;
+    const c = P.cases[v] || (P.cases[v] = { show: [], required: [] });
+    const arr = c[el.dataset.pk]; const n = el.dataset.pf;
+    if (el.checked) { if (!arr.includes(n)) arr.push(n); } else { arr.splice(arr.indexOf(n), 1); if (el.dataset.pk === 'show') { c.required = c.required.filter((x) => x !== n); if (P.defaults[v]) delete P.defaults[v][n]; } }
+    omPrimary(o);
+  }));
+  document.querySelectorAll('[data-dv]').forEach((el) => (el.onchange = () => {
+    const v = el.dataset.dv; (P.defaults[v] || (P.defaults[v] = {}))[el.dataset.df] = el.type === 'checkbox' ? el.checked : el.value;
+  }));
+  $('#pc-save').onclick = async () => {
+    try {
+      if (!P.when) { if (rule) await api('rules/' + rule.id, 'PUT', { enabled: false }); }
+      else {
+        const defaults = {};
+        for (const [v, d] of Object.entries(P.defaults)) { const clean = Object.fromEntries(Object.entries(d).filter(([, x]) => x !== '' && x !== false)); if (Object.keys(clean).length) defaults[v] = clean; }
+        const config = { when_field: P.when, cases: P.cases, defaults };
+        if (rule) await api('rules/' + rule.id, 'PUT', { config, enabled: P.enabled });
+        else await api('rules', 'POST', { object: o.name, kind: 'layout', label: `依${cf.label}，顯示不同欄位`, config });
+      }
+      S.primary = null; S.flash = '主要分類已儲存'; await refresh(); renderAdmin();
+    } catch (e) { P.msg = e; omPrimary(o); }
+  };
 }
 
 function adminRules() {
@@ -331,17 +761,17 @@ function showAuth(setup) {
   box.innerHTML = setup
     ? `<h2>建立管理者帳號</h2><p class="muted">第一次使用，請建立店長帳號。之後可以在「後台設定 → 使用者」新增店員。</p>
        <div class="row"><label>名稱</label><input id="a-name"></div>
-       <div class="row"><label>信箱</label><input id="a-email" type="email"></div>
+       <div class="row"><label>手機</label><input id="a-phone" inputmode="tel" placeholder="0912345678"></div>
        <div class="row"><label>密碼（至少 8 個字）</label><input id="a-pw" type="password"></div>
        <div id="a-err"></div><button class="btn" id="a-go">建立並登入</button>`
     : `<h2>登入</h2>
-       <div class="row"><label>信箱</label><input id="a-email" type="email" autocomplete="username"></div>
-       <div class="row"><label>密碼</label><input id="a-pw" type="password" autocomplete="current-password"></div>
+       <div class="row"><label>手機</label><input id="a-phone" inputmode="tel" autocomplete="username" placeholder="0912345678"></div>
+       <div class="row"><label>密碼</label><input id="a-pw" type="password" autocomplete="current-password" placeholder="第一次登入：手機後六碼"></div>
        <div id="a-err"></div><button class="btn" id="a-go">登入</button>`;
   const go = async () => {
     try {
-      if (setup) await api('auth/setup', 'POST', { name: $('#a-name').value, email: $('#a-email').value, password: $('#a-pw').value });
-      else await api('auth/login', 'POST', { email: $('#a-email').value, password: $('#a-pw').value });
+      if (setup) await api('auth/setup', 'POST', { name: $('#a-name').value, phone: $('#a-phone').value, password: $('#a-pw').value });
+      else await api('auth/login', 'POST', { phone: $('#a-phone').value, password: $('#a-pw').value });
       await boot();
     } catch (e) { $('#a-err').innerHTML = `<div class="errors">${errList(e).map((x) => `<div>${esc(x)}</div>`).join('')}</div>`; }
   };
@@ -363,7 +793,7 @@ $('#user-btn').onclick = (e) => {
   e.stopPropagation();
   const pop = $('#user-pop');
   if (!pop.hidden) { pop.hidden = true; return; }
-  pop.innerHTML = `<div class="who">${esc(S.user.email)}</div>
+  pop.innerHTML = `<div class="who">${esc(S.user.phone)}</div>
     <button data-m="mcp">MCP 設定</button><button data-m="pw">修改密碼</button><button data-m="out">登出</button>`;
   pop.hidden = false;
   pop.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { pop.hidden = true; userAction(b.dataset.m); }));
@@ -425,27 +855,26 @@ function renderPw() {
 async function adminUsers() {
   const list = await api('users');
   const RL = { clerk: '店員', manager: '店長' };
-  $('#admin-body').innerHTML = `<p class="muted">帳號由店長建立。停用帳號會同時撤銷他的金鑰與登入狀態。</p>
-    <table><tr><th>名稱</th><th>信箱</th><th>角色</th><th>狀態</th><th></th></tr>
-    ${list.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td>
+  $('#admin-body').innerHTML = `<p class="muted">用<strong>手機</strong>當帳號，<strong>初始密碼是手機後六碼</strong>（例如 0912345678 的初始密碼是 345678）。上課用，不強制改密碼；想改的人可以在右上角自己改。</p>
+    <table><tr><th>名稱</th><th>手機（帳號）</th><th>角色</th><th>狀態</th><th></th></tr>
+    ${list.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.phone)}</td>
       <td><select data-u="${u.id}" data-k="role">${['clerk', 'manager'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${RL[r]}</option>`).join('')}</select></td>
       <td><input type="checkbox" data-u="${u.id}" data-k="active" ${u.disabled ? '' : 'checked'}> ${u.disabled ? '<span class="tag off">已停用</span>' : '啟用'}</td>
-      <td><button class="btn ghost" data-pw="${u.id}">重設密碼</button></td></tr>`).join('')}</table>
+      <td><button class="btn ghost" data-pw="${u.id}">重設為手機後六碼</button></td></tr>`).join('')}</table>
     <div class="form"><h3>新增使用者</h3>
       <div class="row"><label class="l">名稱</label><input id="nu-name"></div>
-      <div class="row"><label class="l">信箱</label><input id="nu-email" type="email"></div>
-      <div class="row"><label class="l">密碼</label><input id="nu-pw" type="password" placeholder="至少 8 個字"></div>
+      <div class="row"><label class="l">手機</label><input id="nu-phone" inputmode="tel" placeholder="0912345678"></div>
       <div class="row"><label class="l">角色</label><select id="nu-role"><option value="clerk">店員</option><option value="manager">店長</option></select></div>
+      <div class="muted">初始密碼＝手機後六碼</div>
       <button class="btn" id="nu-add">新增</button></div>`;
   document.querySelectorAll('[data-u]').forEach((el) => (el.onchange = () => {
     const body = el.dataset.k === 'role' ? { role: el.value } : { disabled: !el.checked };
     adminAct(() => api('users/' + el.dataset.u, 'PUT', body), '使用者已更新');
   }));
   document.querySelectorAll('[data-pw]').forEach((b) => (b.onclick = () => {
-    const pw = prompt('輸入新密碼（至少 8 個字）');
-    if (pw) adminAct(() => api('users/' + b.dataset.pw, 'PUT', { password: pw }), '密碼已重設');
+    if (confirm('把這位使用者的密碼重設為手機後六碼？')) adminAct(() => api('users/' + b.dataset.pw, 'PUT', { reset_password: true }), '已重設為手機後六碼');
   }));
-  $('#nu-add').onclick = () => adminAct(() => api('users', 'POST', { name: $('#nu-name').value, email: $('#nu-email').value, password: $('#nu-pw').value, role: $('#nu-role').value }), '使用者已新增');
+  $('#nu-add').onclick = () => adminAct(() => api('users', 'POST', { name: $('#nu-name').value, phone: $('#nu-phone').value, role: $('#nu-role').value }), '使用者已新增，初始密碼是手機後六碼');
 }
 
 boot().catch((e) => { $('#main').innerHTML = `<div class="errors">${errList(e).join('、')}。資料庫是不是還沒建立？請照 README 執行 db:local。</div>`; $('#layout').hidden = false; });

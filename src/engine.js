@@ -1,7 +1,14 @@
 // 規則引擎：不碰資料庫，只吃資料、吐結果，方便測試。
 // meta = { fields: [...], rules: [...], perms: [...] }（fields 只含啟用中的，options/config 已解析）
 
-export const FIELD_TYPES = ['text', 'number', 'date', 'select', 'link', 'table'];
+// 元件（欄位類型）。前面是一般元件，link 與 table 是「關聯」的兩種做法。
+export const FIELD_TYPES = [
+  'text', 'email', 'url', 'textarea', 'longtext', 'richtext', 'select',
+  'int', 'number', 'money', 'percent', 'date', 'time', 'datetime', 'duration', 'bool', 'attachment',
+  'link', 'table',
+];
+const NUMERIC = new Set(['number', 'int', 'money', 'percent', 'duration']);
+export const isNumericType = (t) => NUMERIC.has(t);
 export const RULE_KINDS = ['unique', 'cond_required', 'layout', 'transition', 'sum_product'];
 
 export function canGroup(perms, role, group, mode) {
@@ -27,7 +34,7 @@ export function writableFields(meta, object, role) {
 export function stripRecord(meta, object, row, role) {
   const out = { id: row.id, updated_at: row.updated_at, updated_by: row.updated_by };
   for (const f of readableFields(meta, object, role)) {
-    out[f.name] = row.data[f.name] ?? (f.type === 'table' ? [] : '');
+    out[f.name] = row.data[f.name] ?? (f.type === 'table' ? [] : f.type === 'bool' ? false : '');
   }
   return out;
 }
@@ -35,21 +42,34 @@ export function stripRecord(meta, object, row, role) {
 const isEmpty = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 
 function coerce(field, value, errors) {
-  if (isEmpty(value)) return field.type === 'table' ? [] : '';
-  if (field.type === 'number') {
+  const t = field.type;
+  if (t === 'bool') {
+    if (value === true || value === 1 || value === '1' || value === 'true') return true;
+    return false;
+  }
+  if (isEmpty(value)) return t === 'table' ? [] : '';
+  const bad = (msg) => { errors.push(`「${field.label}」${msg}`); return ''; };
+  if (NUMERIC.has(t)) {
     const n = Number(value);
-    if (Number.isNaN(n)) {
-      errors.push(`「${field.label}」要是數字`);
-      return '';
-    }
+    if (Number.isNaN(n)) return bad('要是數字');
+    if (t === 'int' && !Number.isInteger(n)) return bad('要是整數');
+    if (t === 'duration' && (!Number.isInteger(n) || n < 0)) return bad('要是不小於 0 的整數（分鐘）');
+    if (t === 'percent' && (n < 0 || n > 100)) return bad('要在 0 到 100 之間');
+    if (t === 'money') return Math.round(n * 100) / 100;
     return n;
   }
-  if (field.type === 'link') return Number(value);
-  if (field.type === 'select') {
+  const str = String(value).trim();
+  if (t === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str)) return bad('不是正確的電子郵件');
+  if (t === 'url' && !/^https?:\/\/\S+$/.test(str)) return bad('要以 http:// 或 https:// 開頭');
+  if (t === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(str)) return bad('日期格式要是 年-月-日');
+  if (t === 'time' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(str)) return bad('時間格式要是 時:分（例如 15:30）');
+  if (t === 'datetime' && !/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d/.test(str)) return bad('日期時間格式不正確');
+  if (t === 'link') return Number(value);
+  if (t === 'select') {
     if (!field.options.includes(value)) errors.push(`「${field.label}」不是有效的選項：${value}`);
     return String(value);
   }
-  if (field.type === 'table') {
+  if (t === 'table') {
     if (!Array.isArray(value)) {
       errors.push(`「${field.label}」格式不正確`);
       return [];
@@ -57,13 +77,15 @@ function coerce(field, value, errors) {
     return value.map((row) => {
       const clean = {};
       for (const col of field.options) {
-        const v = row[col.name];
-        clean[col.name] = isEmpty(v) ? '' : col.type === 'number' || col.type === 'link' ? Number(v) : v;
+        // 子表的每個格子也用跟一般欄位一樣的元件驗證
+        clean[col.name] = col.type === 'link'
+          ? (isEmpty(row[col.name]) ? '' : Number(row[col.name]))
+          : coerce({ ...col, label: `${field.label}的${col.label}`, options: col.options || [] }, row[col.name], errors);
       }
       return clean;
     });
   }
-  return String(value);
+  return str;
 }
 
 /**
@@ -78,7 +100,7 @@ export function applyRules({ meta, object, incoming, existing, role, others, lin
   const writable = new Set(writableFields(meta, object, role).map((f) => f.name));
   const merged = {};
 
-  for (const f of all) merged[f.name] = existing ? existing[f.name] ?? '' : f.type === 'table' ? [] : '';
+  for (const f of all) merged[f.name] = existing ? existing[f.name] ?? (f.type === 'bool' ? false : '') : f.type === 'table' ? [] : f.type === 'bool' ? false : '';
 
   for (const f of all) {
     if (!(f.name in incoming)) continue;

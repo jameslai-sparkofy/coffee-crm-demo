@@ -1,7 +1,7 @@
 import {
   FIELD_TYPES, RULE_KINDS, applyRules, canGroup, fieldsOf, findReferences, readableFields, stripRecord,
 } from './engine.js';
-import { checkPassword, hashPassword, normEmail, randomHex, sha256Hex, validEmail, verifyPassword } from './auth.js';
+import { checkPassword, hashPassword, lastSix, normPhone, randomHex, sha256Hex, validPhone, verifyPassword } from './auth.js';
 import { handleRpc } from './mcp.js';
 
 class HttpError extends Error {
@@ -24,17 +24,19 @@ async function all(env, sql, ...args) {
 }
 
 async function loadMeta(env) {
-  const [objects, fields, rules, perms] = await Promise.all([
+  const [objects, fields, rules, perms, layouts] = await Promise.all([
     all(env, 'SELECT * FROM objects'),
     all(env, 'SELECT * FROM fields WHERE enabled = 1 ORDER BY object, sort, id'),
     all(env, 'SELECT * FROM rules ORDER BY id'),
     all(env, 'SELECT * FROM role_perms'),
+    all(env, 'SELECT * FROM layouts'),
   ]);
   return {
     objects,
     fields: fields.map((f) => ({ ...f, options: parse(f.options, f.type === 'table' ? [] : []) })),
     rules: rules.map((r) => ({ ...r, config: parse(r.config, {}) })),
     perms,
+    layouts: Object.fromEntries(layouts.map((l) => [l.object, parse(l.config, null)])),
   };
 }
 
@@ -55,7 +57,7 @@ async function userBySession(env, req) {
   const sid = readCookie(req, 'sid');
   if (!sid) return null;
   return env.DB.prepare(
-    `SELECT u.id, u.email, u.name, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.id, u.phone, u.name, u.role, u.must_change FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
   ).bind(await sha256Hex(sid), now()).first();
 }
@@ -65,7 +67,7 @@ async function userByKey(env, req) {
   if (!m) return null;
   const h = await sha256Hex(m[1]);
   const row = await env.DB.prepare(
-    `SELECT k.id AS key_id, u.id, u.email, u.name, u.role FROM api_keys k JOIN users u ON u.id = k.user_id
+    `SELECT k.id AS key_id, u.id, u.phone, u.name, u.role FROM api_keys k JOIN users u ON u.id = k.user_id
      WHERE k.key_hash = ? AND k.revoked = 0 AND u.disabled = 0`,
   ).bind(h).first();
   if (row) await env.DB.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').bind(now(), row.key_id).run();
@@ -115,11 +117,20 @@ async function route(req, env, url) {
       return json({ ok: true }, 201, { 'set-cookie': await startSession(env, id, secure) });
     }
     if (parts[1] === 'login' && method === 'POST') {
-      const u = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(normEmail(body.email)).first();
-      // 帳號不存在或密碼錯，回一樣的訊息，不讓人探測哪些帳號存在
+      const phone = normPhone(body.phone);
+      // 初始密碼是手機後六碼，很好猜：15 分鐘內失敗 5 次就先鎖住
+      const since = new Date(Date.now() - 15 * 60000).toISOString();
+      const fails = (await env.DB.prepare('SELECT COUNT(*) AS n FROM login_fails WHERE phone = ? AND at > ?').bind(phone, since).first()).n;
+      if (fails >= 5) throw new HttpError(429, '登入失敗太多次，請 15 分鐘後再試', ['登入失敗太多次，請 15 分鐘後再試']);
+      const u = await env.DB.prepare('SELECT * FROM users WHERE phone = ?').bind(phone).first();
+      // 帳號不存在或密碼錯，回一樣的訊息，不讓人探測哪些手機有帳號
       const ok = u && !u.disabled && await verifyPassword(String(body.password || ''), u.pw_salt, u.pw_hash);
-      if (!ok) throw new HttpError(401, '帳號或密碼不正確');
-      return json({ ok: true }, 200, { 'set-cookie': await startSession(env, u.id, secure) });
+      if (!ok) {
+        await env.DB.prepare('INSERT INTO login_fails (phone,at) VALUES (?,?)').bind(phone, now()).run();
+        throw new HttpError(401, '手機或密碼不正確');
+      }
+      await env.DB.prepare('DELETE FROM login_fails WHERE phone = ?').bind(phone).run();
+      return json({ ok: true, must_change: !!u.must_change }, 200, { 'set-cookie': await startSession(env, u.id, secure) });
     }
     if (parts[1] === 'logout' && method === 'POST') {
       const sid = readCookie(req, 'sid');
@@ -136,7 +147,7 @@ async function route(req, env, url) {
   const meta = await loadMeta(env);
   const role = user.role;
   if (!meta.perms.some((p) => p.role === role)) throw new HttpError(403, `角色「${role}」沒有任何權限設定`);
-  const actor = user.email;
+  const actor = user.phone;
 
   if (parts[0] === 'meta' && method === 'GET') {
     const visible = meta.fields.map((f) => ({
@@ -144,10 +155,12 @@ async function route(req, env, url) {
       readable: canGroup(meta.perms, role, f.perm_group, 'read'),
       writable: !f.readonly && canGroup(meta.perms, role, f.perm_group, 'write'),
     }));
-    return json({ user, role, objects: meta.objects, fields: visible, rules: meta.rules, perms: meta.perms });
+    return json({ user, role, objects: meta.objects, fields: visible, rules: meta.rules, perms: meta.perms, layouts: meta.layouts });
   }
 
   if (parts[0] === 'records') return records(env, meta, role, actor, parts, method, body);
+  if (parts[0] === 'objects') return adminObjects(env, actor, role, parts, method, body);
+  if (parts[0] === 'layouts') return adminLayouts(env, meta, actor, role, parts, method, body);
   if (parts[0] === 'fields') return adminFields(env, actor, role, parts, method, body);
   if (parts[0] === 'rules') return adminRules(env, actor, role, parts, method, body);
   if (parts[0] === 'role_perms' && method === 'PUT') {
@@ -172,32 +185,34 @@ function sameOrigin(req, url) {
   return !!o && o === url.origin;
 }
 
-async function createUser(env, { email, name, password, role }) {
-  const e = normEmail(email);
+async function createUser(env, { phone, name, password, role }) {
+  const ph = normPhone(phone);
   const errors = [];
-  if (!validEmail(e)) errors.push('信箱格式不正確');
+  if (!validPhone(ph)) errors.push('手機格式不正確（8 到 15 位數字）');
   if (!String(name || '').trim()) errors.push('名稱必填');
-  const pwErr = checkPassword(password);
-  if (pwErr) errors.push(pwErr);
   if (!['clerk', 'manager'].includes(role)) errors.push('角色只能是店員或店長');
+  // 沒給密碼＝初始密碼是手機後六碼（上課用，不強制改）
+  const initial = !password;
+  if (!initial) { const pwErr = checkPassword(password); if (pwErr) errors.push(pwErr); }
   if (errors.length) throw new HttpError(422, '帳號資料有問題', errors);
-  if (await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(e).first()) {
-    throw new HttpError(422, '帳號資料有問題', ['這個信箱已經有帳號了']);
+  if (await env.DB.prepare('SELECT 1 FROM users WHERE phone = ?').bind(ph).first()) {
+    throw new HttpError(422, '帳號資料有問題', ['這個手機已經有帳號了']);
   }
-  const { salt, hash } = await hashPassword(password);
-  const r = await env.DB.prepare('INSERT INTO users (email,name,role,pw_salt,pw_hash,created_at) VALUES (?,?,?,?,?,?)')
-    .bind(e, String(name).trim(), role, salt, hash, now()).run();
+  const { salt, hash } = await hashPassword(initial ? lastSix(ph) : password);
+  const r = await env.DB.prepare('INSERT INTO users (phone,name,role,pw_salt,pw_hash,must_change,created_at) VALUES (?,?,?,?,?,?,?)')
+    .bind(ph, String(name).trim(), role, salt, hash, 0, now()).run();
   return r.meta.last_row_id;
 }
 
 async function adminUsers(env, me, parts, method, body) {
   requireManager(me.role);
   if (method === 'GET') {
-    return json(await all(env, 'SELECT id,email,name,role,disabled,created_at FROM users ORDER BY id'));
+    return json(await all(env, 'SELECT id,phone,name,role,must_change,disabled,created_at FROM users ORDER BY id'));
   }
   if (method === 'POST') {
-    await createUser(env, body);
-    return json({ ok: true }, 201);
+    // 後台建立的帳號一律用初始密碼（手機後六碼），不接受自訂密碼
+    await createUser(env, { phone: body.phone, name: body.name, role: body.role });
+    return json({ ok: true, note: '初始密碼是手機後六碼。' }, 201);
   }
   if (method === 'PUT') {
     const id = Number(parts[1]);
@@ -207,14 +222,13 @@ async function adminUsers(env, me, parts, method, body) {
     const disabled = body.disabled === undefined ? u.disabled : body.disabled ? 1 : 0;
     if (!['clerk', 'manager'].includes(role)) throw new HttpError(422, '角色不正確', ['角色只能是店員或店長']);
     if (id === me.id && (role !== 'manager' || disabled)) throw new HttpError(400, '不能把自己降級或停用，不然可能沒人能管系統');
-    let { pw_salt: salt, pw_hash: hash } = u;
-    if (body.password) {
-      const pwErr = checkPassword(body.password);
-      if (pwErr) throw new HttpError(422, pwErr, [pwErr]);
-      ({ salt, hash } = await hashPassword(body.password));
+    let { pw_salt: salt, pw_hash: hash, must_change: mc } = u;
+    if (body.reset_password) {
+      ({ salt, hash } = await hashPassword(lastSix(u.phone)));
+      mc = 0;
     }
-    await env.DB.prepare('UPDATE users SET role=?, disabled=?, pw_salt=?, pw_hash=? WHERE id=?').bind(role, disabled, salt, hash, id).run();
-    if (disabled || body.password) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+    await env.DB.prepare('UPDATE users SET role=?, disabled=?, pw_salt=?, pw_hash=?, must_change=? WHERE id=?').bind(role, disabled, salt, hash, mc, id).run();
+    if (disabled || body.reset_password) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
     if (disabled) await env.DB.prepare('UPDATE api_keys SET revoked = 1 WHERE user_id = ?').bind(id).run();
     return json({ ok: true });
   }
@@ -228,7 +242,7 @@ async function me(env, user, parts, method, body, url) {
     const pwErr = checkPassword(body.new);
     if (pwErr) throw new HttpError(422, pwErr, [pwErr]);
     const { salt, hash } = await hashPassword(body.new);
-    await env.DB.prepare('UPDATE users SET pw_salt=?, pw_hash=? WHERE id=?').bind(salt, hash, user.id).run();
+    await env.DB.prepare('UPDATE users SET pw_salt=?, pw_hash=?, must_change=0 WHERE id=?').bind(salt, hash, user.id).run();
     return json({ ok: true });
   }
   if (parts[1] === 'keys') {
@@ -309,7 +323,7 @@ async function mcpTool(env, meta, user, name, args) {
   if (name === 'create_record' || name === 'update_record') {
     check(args.object);
     const id = name === 'update_record' ? Number(args.id) : null;
-    const saved = await saveRecord(env, meta, role, user.email, args.object, id, args.data || {});
+    const saved = await saveRecord(env, meta, role, user.phone, args.object, id, args.data || {});
     return { 已儲存: true, id: saved.id };
   }
   throw new HttpError(404, `沒有這個工具：${name}`);
@@ -385,20 +399,37 @@ async function adminFields(env, actor, role, parts, method, body) {
     const errors = [];
     if (!/^[a-z][a-z0-9_]{0,30}$/.test(name || '')) errors.push('API Name 只能用小寫英文、數字和底線，且要以英文開頭');
     if (!label) errors.push('畫面名稱必填');
-    if (!FIELD_TYPES.includes(type) || type === 'table') errors.push('欄位類型不正確（這個版本不開放新增子表欄位）');
-    if (type === 'link' && !link_to) errors.push('連結欄位要指定連到哪個物件');
+    if (!FIELD_TYPES.includes(type)) errors.push('欄位類型不正確');
+    if (!(await env.DB.prepare('SELECT 1 FROM objects WHERE name=?').bind(object).first())) errors.push('找不到這個物件');
+    if (type === 'link' && !(await env.DB.prepare('SELECT 1 FROM objects WHERE name=?').bind(link_to || '').first())) errors.push('關聯（連結）欄位要指定連到哪個物件');
+    if (type === 'table') {
+      const cols = Array.isArray(body.columns) ? body.columns : [];
+      const okType = (t) => FIELD_TYPES.includes(t) && t !== 'table';
+      if (!cols.length) errors.push('子表至少要有一個欄位');
+      const seen = new Set();
+      for (const c of cols) {
+        if (!/^[a-z][a-z0-9_]{0,30}$/.test(c.name || '') || seen.has(c.name)) errors.push(`子表欄位的 API Name 不正確或重複：${c.name || '（空白）'}`);
+        seen.add(c.name);
+        if (!c.label) errors.push('子表欄位要有畫面名稱');
+        if (!okType(c.type)) errors.push(`子表欄位類型不正確：${c.label || c.name}`);
+        if (c.type === 'link' && !(await env.DB.prepare('SELECT 1 FROM objects WHERE name=?').bind(c.link_to || '').first())) errors.push(`子表欄位「${c.label}」要指定連到哪個物件`);
+        if (c.type === 'select' && !(c.options || []).length) errors.push(`子表欄位「${c.label}」至少要有一個選項`);
+      }
+      if (!errors.length) body.__cols = cols.map((c) => ({ name: c.name, label: c.label, type: c.type, ...(c.link_to ? { link_to: c.link_to } : {}), ...(c.type === 'select' ? { options: c.options.map(String) } : {}) }));
+    }
     let options = null;
     if (type === 'select') {
       options = (body.options || []).map((s) => String(s).trim()).filter(Boolean);
       if (!options.length) errors.push('單選欄位至少要有一個選項');
     }
+    if (type === 'table' && !errors.length) options = body.__cols;
     if (errors.length) throw new HttpError(422, '欄位設定有問題', errors);
     const dup = await env.DB.prepare('SELECT 1 FROM fields WHERE object=? AND name=?').bind(object, name).first();
     if (dup) throw new HttpError(422, '欄位設定有問題', [`「${name}」這個 API Name 已經存在（停用的欄位也算）`]);
     const max = await env.DB.prepare('SELECT COALESCE(MAX(sort),0) AS m FROM fields WHERE object=?').bind(object).first();
     await env.DB.prepare(
       'INSERT INTO fields (object,name,label,type,options,link_to,perm_group,required,sort,updated_by,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-    ).bind(object, name, label, type, options ? JSON.stringify(options) : null, link_to || null,
+    ).bind(object, name, label, type, options ? JSON.stringify(options) : null, type === 'link' ? link_to : null,
       Number(perm_group), required ? 1 : 0, max.m + 1, actor, now()).run();
     return json({ ok: true }, 201);
   }
@@ -420,6 +451,67 @@ async function adminFields(env, actor, role, parts, method, body) {
     return json(await all(env, 'SELECT * FROM fields ORDER BY object, sort, id'));
   }
   throw new HttpError(405, '不支援的方法');
+}
+
+async function adminObjects(env, actor, role, parts, method, body) {
+  requireManager(role);
+  if (method === 'POST') {
+    const { name, label, kind = '主檔', description = '' } = body;
+    const errors = [];
+    if (!/^[a-z][a-z0-9_]{0,30}$/.test(name || '')) errors.push('API Name 只能用小寫英文、數字和底線，且要以英文開頭');
+    if (!label) errors.push('畫面名稱必填');
+    if (!['主檔', '單據'].includes(kind)) errors.push('種類只能是主檔或單據');
+    if (await env.DB.prepare('SELECT 1 FROM objects WHERE name=?').bind(name || '').first()) errors.push('這個 API Name 已經存在');
+    if (errors.length) throw new HttpError(422, '物件設定有問題', errors);
+    await env.DB.prepare('INSERT INTO objects (name,label,kind,description) VALUES (?,?,?,?)').bind(name, label, kind, description).run();
+    // 一個物件至少要有「名稱」欄位，不然新增時畫面是空的
+    await env.DB.prepare("INSERT INTO fields (object,name,label,type,required,sort,updated_by,updated_at) VALUES (?, 'name', '名稱', 'text', 1, 1, ?, ?)").bind(name, actor, now()).run();
+    return json({ ok: true }, 201);
+  }
+  if (method === 'PUT') {
+    const name = parts[1];
+    const cur = await env.DB.prepare('SELECT * FROM objects WHERE name=?').bind(name).first();
+    if (!cur) throw new HttpError(404, '找不到這個物件');
+    await env.DB.prepare('UPDATE objects SET label=?, description=? WHERE name=?').bind(body.label || cur.label, body.description ?? cur.description, name).run();
+    return json({ ok: true });
+  }
+  throw new HttpError(405, '不支援的方法');
+}
+
+// 布局只管呈現（分組、順序、欄數、隱藏）。顯示與必填的條件在「主要分類／布局規則」。
+async function adminLayouts(env, meta, actor, role, parts, method, body) {
+  requireManager(role);
+  if (method !== 'PUT') throw new HttpError(405, '不支援的方法');
+  const object = parts[1];
+  if (!meta.objects.some((o) => o.name === object)) throw new HttpError(404, '找不到這個物件');
+  const fields = fieldsOf(meta, object);
+  const names = new Set(fields.map((f) => f.name));
+  const errors = [];
+  const columns = Number(body.columns) === 1 ? 1 : 2;
+  const groups = Array.isArray(body.groups) ? body.groups : [];
+  const hidden = Array.isArray(body.hidden) ? body.hidden : [];
+  const seen = new Set();
+  const cleanGroups = groups.map((g, i) => ({
+    label: String(g.label || `分組 ${i + 1}`).slice(0, 40),
+    items: (g.items || []).filter((it) => {
+      if (it && typeof it === 'object') return typeof it.note === 'string';
+      if (!names.has(it)) { errors.push(`布局裡有不存在的欄位：${it}`); return false; }
+      if (seen.has(it)) { errors.push(`欄位「${it}」放了兩次`); return false; }
+      seen.add(it); return true;
+    }),
+  }));
+  for (const h of hidden) {
+    if (!names.has(h)) errors.push(`隱藏清單裡有不存在的欄位：${h}`);
+    if (seen.has(h)) errors.push(`欄位「${h}」不能同時在畫面上又被隱藏`);
+    const f = fields.find((x) => x.name === h);
+    // 必填欄位被隱藏，表單就存不了：不允許
+    if (f && (f.required) && !f.readonly) errors.push(`「${f.label}」是必填欄位，不能隱藏`);
+  }
+  if (errors.length) throw new HttpError(422, '布局設定有問題', [...new Set(errors)]);
+  await env.DB.prepare(
+    'INSERT INTO layouts (object,config,updated_by,updated_at) VALUES (?,?,?,?) ON CONFLICT(object) DO UPDATE SET config=excluded.config, updated_by=excluded.updated_by, updated_at=excluded.updated_at',
+  ).bind(object, JSON.stringify({ columns, groups: cleanGroups, hidden }), actor, now()).run();
+  return json({ ok: true });
 }
 
 async function adminRules(env, actor, role, parts, method, body) {
