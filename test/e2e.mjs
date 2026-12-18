@@ -114,7 +114,7 @@ check('沒有角色的人：讀顧客被擋', (await as(NOBODY, () => get('/api/
 
 // 外送員：只讀三個物件，看不到其他物件的存在
 const rm = (await as(RIDER1, () => get('/api/meta')))[1];
-check('外送員只看得到被授權的 4 個物件', rm.objects.map((o) => o.name).sort().join() === 'customer,drink,follow_up,order', rm.objects.map((o) => o.name).join());
+check('外送員只看得到被授權的 6 個物件', rm.objects.map((o) => o.name).sort().join() === 'customer,drink,follow_up,kb_article,kb_folder,order', rm.objects.map((o) => o.name).join());
 check('外送員讀顧客可以', (await as(RIDER1, () => get('/api/records/customer')))[0] === 200);
 check('外送員讀沒授權的物件（元件展示）被擋', (await as(RIDER1, () => get('/api/records/showcase')))[0] === 403);
 check('外送員不能新增顧客', (await as(RIDER1, () => call('POST', '/api/records/customer', { name: '偷建', phone: '0900', type: '一般' })))[0] === 403);
@@ -135,7 +135,7 @@ check('外送員不能刪（沒有刪除權限）', (await as(RIDER1, () => call
 // MCP 與 AI 走同一套
 const rkey = (await as(RIDER1, () => call('POST', '/api/me/keys', { label: 'r' })))[1].key;
 const rschema = JSON.parse((await mcp(rkey, 'tools/call', { name: 'describe_schema', arguments: {} }))[1].result.content[0].text);
-check('MCP：外送員只看得到 4 個物件，並寫明資料範圍', rschema.物件.length === 4 && rschema.物件.find((o) => o.代號 === 'follow_up').資料範圍 === '只有自己建立的');
+check('MCP：外送員只看得到 6 個物件，並寫明資料範圍', rschema.物件.length === 6 && rschema.物件.find((o) => o.代號 === 'follow_up').資料範圍 === '只有自己建立的');
 const rlist = await mcp(rkey, 'tools/call', { name: 'list_records', arguments: { object: 'follow_up' } });
 check('MCP：列表一樣只有自己的 1 筆', JSON.parse(rlist[1].result.content[0].text).length === 1);
 const rbad = await mcp(rkey, 'tools/call', { name: 'create_record', arguments: { object: 'customer', data: { name: 'MCP偷建', phone: '1', type: '一般' } } });
@@ -187,6 +187,22 @@ check('店員（有物件權限但不是管理者）進不了權限 API', (await
 const drinkId = (await as(ADMIN, () => get('/api/records/drink')))[1][0].id;
 check('店員仍然不能刪除（設定檔給的）', (await as(CLERK, () => call('DELETE', '/api/records/drink/' + drinkId)))[0] === 403);
 check('沒有權限的人問不存在的編號，也只得到「沒權限」，不洩漏存不存在', (await as(RIDER1, () => call('DELETE', '/api/records/showcase/99999')))[0] === 403 && (await as(RIDER1, () => get('/api/records/showcase/99999')))[0] === 403);
+
+
+// ================= 知識庫（KB）=================
+const kbRider = (await as(RIDER1, () => get('/api/records/kb_article')))[1];
+check('KB：外送員看得到文章，但敏感組的「內部備註」被拿掉', kbRider.length === 4 && kbRider.every((a) => !('internal_note' in a)), JSON.stringify(kbRider[0]).slice(0, 160));
+const kbAdmin = (await as(ADMIN, () => get('/api/records/kb_article')))[1];
+check('KB：管理者看得到內部備註', kbAdmin.some((a) => a.internal_note));
+check('KB：外送員不能新增文章', (await as(RIDER1, () => call('POST', '/api/records/kb_article', { title: 'x', folder: 1, status: '草稿', body: 'x' })))[0] === 403);
+check('KB：同資料夾標題不能重複（規則）', (await as(CLERK, () => call('POST', '/api/records/kb_article', { title: '開店流程', folder: kbAdmin.find((a) => a.title === '開店流程').folder, status: '草稿', body: 'x' })))[0] === 422);
+const kbSearch = async (key, query) => JSON.parse((await mcp(key, 'tools/call', { name: 'search_knowledge', arguments: { query } }))[1].result.content[0].text);
+const hit = await kbSearch(rkey, '拿鐵偏酸怎麼辦');
+check('KB：MCP 搜尋找得到「拿鐵偏酸」文章', hit.length >= 1 && hit[0].標題 === '拿鐵偏酸怎麼辦', JSON.stringify(hit).slice(0, 200));
+check('KB：搜尋結果不含敏感的內部備註', !JSON.stringify(hit).includes('內部備註') && !JSON.stringify(hit).includes('90 元'));
+check('KB：草稿文章搜尋不到', (await kbSearch(rkey, '對帳 差額')).length === 0);
+check('後台收回外送員讀取 KB 權限', (await as(ADMIN, () => call('PUT', '/api/access/object_perms', { role: 'rider', object: 'kb_article', can_read: false, can_create: false, can_write: false, can_delete: false, scope: 'all' })))[0] === 200);
+check('KB：收回後搜尋立刻查不到（AI 一樣）', (await kbSearch(rkey, '拿鐵偏酸怎麼辦')).length === 0 && (await as(RIDER1, () => get('/api/records/kb_article')))[0] === 403);
 
 console.log(fails ? `\n${fails} 項失敗` : '\n全部通過');
 process.exit(fails ? 1 : 0);

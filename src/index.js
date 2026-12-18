@@ -409,6 +409,9 @@ async function mcpTool(env, meta, who, name, args) {
     const row = await getFor(env, meta, who, args.object, Number(args.id));
     return describe(meta, await visibleAll(env, meta, who), args.object, row, role);
   }
+  if (name === 'search_knowledge') {
+    return searchKb(env, meta, who, args.query, Math.min(Number(args.limit) || 3, 10));
+  }
   if (name === 'create_record' || name === 'update_record') {
     check(args.object);
     const id = name === 'update_record' ? Number(args.id) : null;
@@ -671,6 +674,31 @@ async function visibleAll(env, meta, who) {
   return (await loadRows(env)).filter(canSee(meta, who));
 }
 
+// 知識庫搜尋：只在「這個人看得到、已發布」的文章裡找。AI 與 MCP 共用，所以不會講出你沒權限看的內容。
+const grams = (t) => {
+  const out = new Set();
+  for (const w of String(t || '').toLowerCase().split(/[\s，。、？！?!,.;:：；（）()]+/).filter(Boolean)) {
+    if (/^[\x00-\x7f]+$/.test(w)) { if (w.length > 1) out.add(w); continue; }
+    for (let i = 0; i < w.length - 1; i++) out.add(w.slice(i, i + 2));
+  }
+  return [...out];
+};
+async function searchKb(env, meta, who, query, limit = 3) {
+  if (!canObject(meta, who.role, 'kb_article', 'read')) return [];
+  const rows = await visibleAll(env, meta, who);
+  const q = grams(query);
+  if (!q.length) return [];
+  const scored = rows.filter((r) => r.object === 'kb_article' && r.data.status === '已發布').map((r) => {
+    const title = String(r.data.title || '').toLowerCase();
+    const rest = `${r.data.tags || ''} ${r.data.body || ''}`.toLowerCase();
+    return { row: r, score: q.reduce((n, g) => n + (title.includes(g) ? 3 : 0) + (rest.includes(g) ? 1 : 0), 0) };
+  }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score).slice(0, limit);
+  return Promise.all(scored.map(async ({ row }) => {
+    const d = await describe(meta, rows, 'kb_article', row, who.role);
+    return { ...d, 命中分數: undefined };
+  }));
+}
+
 // 把一筆資料轉成角色看得到的文字（連結換成名字），給 AI 當上下文
 async function describe(meta, rows, object, row, role) {
   const s = stripRecord(meta, object, row, role);
@@ -714,8 +742,10 @@ async function ai(env, meta, who, action, body) {
         }
       }
     }
+    const kb = await searchKb(env, meta, who, question);
+    if (kb.length) context['知識庫文章（依你的權限搜尋）'] = kb;
     const result = await runAI(env, [
-      { role: 'system', content: '你是小時光咖啡店的 CRM 助理。只根據下面提供的資料回答，資料裡沒有的就說不知道，不要編造。用繁體中文，簡短回答。你只能讀取資料，不能修改。\n資料：' + JSON.stringify(context) },
+      { role: 'system', content: '你是小時光咖啡店的 CRM 助理。只根據下面提供的資料回答（含知識庫文章），資料裡沒有的就說不知道，不要編造；引用知識庫時說出文章標題。用繁體中文，簡短回答。你只能讀取資料，不能修改。\n資料：' + JSON.stringify(context) },
       { role: 'user', content: question },
     ]);
     return json({ answer: result.response });

@@ -18,6 +18,11 @@ export const TOOLS = [
     inputSchema: obj({ object: { type: 'string' }, id: { type: 'number' } }, ['object', 'id']),
   },
   {
+    name: 'search_knowledge',
+    description: '搜尋知識庫文章（只搜尋已發布、而且你有權限看的）。回答店裡的做法、規範前先查這個。',
+    inputSchema: obj({ query: { type: 'string', description: '問題或關鍵字，例如：拿鐵偏酸怎麼辦' }, limit: { type: 'number' } }, ['query']),
+  },
+  {
     name: 'create_record',
     description: '新增一筆資料。會經過跟畫面一樣的規則與權限檢查；失敗會回傳原因。合計等由規則計算的欄位不用填。',
     inputSchema: obj({ object: { type: 'string' }, data: { type: 'object', description: '欄位 API Name → 值；子表是陣列；連結欄位填對方的 id' } }, ['object', 'data']),
