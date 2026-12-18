@@ -1,0 +1,59 @@
+# 課堂流程：從部署到「用 Claude 長出新物件」
+
+給學員的步驟。全程約 60～90 分鐘。每一步都有「怎麼知道成功了」。
+
+## 0. 事先準備
+- Node.js 20 以上、一個 Cloudflare 帳號（免費即可）、Claude Code（要能執行 `claude mcp add`）。
+- 把這個 repo 抓下來：`git clone https://github.com/jameslai-sparkofy/coffee-crm-demo`，進資料夾後 `npm install`。
+
+## 1. 部署到自己的 Cloudflare
+照 README「部署到你自己的 Cloudflare 帳號」做：`npx wrangler login` → `npx wrangler d1 create coffee-crm` → 把 `database_id` 貼進 `wrangler.jsonc` → `npm run db:remote` → `npm run deploy`。
+**成功了**：終端機印出一個 `https://….workers.dev` 網址，瀏覽器打得開，第一次會要求建立管理者。
+
+> 想先在自己電腦試：`npm run db:local` 然後 `npm run dev:noai`，網址是 `http://127.0.0.1:8787`（本機沒有 AI 面板，但 MCP 與其他功能都能用）。
+
+## 2. 建立自己的使用者
+1. 第一次打開網址，會看到「建立管理者」：填姓名、手機、密碼。這個人就是你的管理者（可以改架構）。
+2. 登入後到 **後台設定 → 使用者**，替自己再建一個店員帳號試試（初始密碼＝手機後六碼）。
+**成功了**：用店員帳號登入，導覽列比管理者少「後台設定」。
+
+## 3. 取得 MCP 金鑰
+登入**管理者**帳號 → 右上角名字 → **MCP 設定** → 建立金鑰。金鑰以 `ck_` 開頭，**只顯示一次**，馬上複製。
+**成功了**：畫面上出現一條 `claude mcp add …` 指令。
+
+## 4. 把 MCP 設定放進 Claude
+在終端機執行（網址與金鑰換成你的）：
+
+```bash
+claude mcp add --transport http coffee-crm https://你的網址/mcp --header "Authorization: Bearer ck_你的金鑰"
+```
+
+重新開一個 Claude Code 工作階段，輸入：「先用 describe_schema 看這個 CRM 有哪些物件」。
+**成功了**：Claude 列出顧客、飲品、訂單、知識文章等物件，和你在網頁上看到的一樣。
+
+> 金鑰等於你的密碼：不要貼到公開地方。外洩了就回「MCP 設定」撤銷再建一把。
+
+## 5. 做各種變化
+1. 到網頁的 **知識文章 → 練習情境**，抽一題（或由講師指定），把整題貼給 Claude。
+2. 提醒 Claude 照 SOP：「先用 search_knowledge（kind=Skill）讀『需求拆物件 SOP』，再用 describe_schema 看現況，**先給我設計**，我同意再建。」
+3. 看它的設計：至少 3 個新物件？有沒有重用現有物件？連結還是子表有沒有說理由？權限有沒有想到？
+4. 你同意後，請它用 `create_object`、`add_field`、`add_rule`、`set_object_permission` 真的建出來（這些只有管理者金鑰能用，並會留在後台的稽核紀錄）。
+5. 到網頁重新整理，新物件已經在導覽列。新增一筆示範資料，試試規則有沒有擋住錯誤。
+6. 換一個角色（店員、外送員）登入，確認他**只看得到你允許的**。
+
+**交件**：新增的物件清單、每個連結或子表的理由、規則、權限、三個驗收情境（正常、例外、權限不足）。
+
+## 常見卡關
+| 狀況 | 原因與處理 |
+|---|---|
+| `claude mcp add` 後看不到工具 | 要開新的工作階段才會載入；`/mcp` 看連線狀態 |
+| 建立物件回「沒有權限」 | 金鑰是店員建的；改用管理者帳號建金鑰 |
+| 新物件店員看不到 | 正常：預設拒絕。用 `set_object_permission` 或後台「物件權限」給他 |
+| 連結欄位建不起來 | 要連到的物件必須已存在，先建對方 |
+| 子表欄位建不起來 | 子表欄位不能再是子表；選單欄位要有選項 |
+| 本機 AI 面板沒回應 | `dev:noai` 沒有 AI；要試 AI 請 `npm run dev` 並 `npx wrangler login` |
+| 想重來 | 本機：刪掉 `.wrangler/state` 再 `npm run db:local`；線上：重建資料庫 |
+
+## 講師備忘
+- 16 題參考答案在知識庫「講師參考答案」資料夾（草稿，只有管理者看得到，AI 不會搜到）。學員用管理者帳號就看得到，請口頭交代先不要點。
+- AI 的設計品質沒有保證：看 Claude 有沒有先讀 Skill、有沒有重用現有物件，比看它答得漂不漂亮更重要。

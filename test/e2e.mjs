@@ -252,5 +252,30 @@ check('「依知識庫政策」不能用在別的物件', (await as(ADMIN, () =>
 check('政策規則：套用到資料夾卻沒選資料夾被擋', (await as(ADMIN, () => call('POST', '/api/records/kb_policy', { target_type: '資料夾', mode: '追加', status: '草稿', subjects: [] })))[0] === 422);
 check('有效權限：外送員的知識文章看得到 20 筆（開店流程、外送範圍、新建一篇＋16 情境＋Skill）', (await as(ADMIN, () => get('/api/access/effective/' + r1.id)))[1].objects.find((o) => o.name === 'kb_article').visible === 20);
 
+
+// ================= 用 MCP 改架構（管理者專用）=================
+const tool = async (key, name, args) => { const r = (await mcp(key, 'tools/call', { name, arguments: args }))[1].result; return { err: !!r.isError, out: r.content[0].text }; };
+const J = (t) => { try { return JSON.parse(t); } catch { return {}; } };
+check('MCP 改架構：外送員（非管理者）不能建物件', (await tool(rkey, 'create_object', { name: 'hack', label: '偷建' })).err);
+check('MCP 改架構：外送員不能看 describe_access', (await tool(rkey, 'describe_access', {})).err);
+check('MCP：管理者建立物件「分店」', !(await tool(akey, 'create_object', { name: 'branch', label: '分店', kind: '主檔', description: '連鎖分店' })).err);
+check('MCP：重複建立同名物件被擋', (await tool(akey, 'create_object', { name: 'branch', label: '分店' })).err);
+check('MCP：加選單欄位', !(await tool(akey, 'add_field', { object: 'branch', name: 'status', label: '狀態', type: 'select', options: ['籌備中', '營業中', '歇業'] })).err);
+check('MCP：加子表欄位「營業時段」', !(await tool(akey, 'add_field', { object: 'branch', name: 'hours', label: '營業時段', type: 'table', columns: [{ name: 'weekday', label: '星期', type: 'text' }, { name: 'open', label: '開店', type: 'text' }] })).err);
+check('MCP：連結欄位指向不存在的物件被擋', (await tool(akey, 'add_field', { object: 'branch', name: 'x', label: 'X', type: 'link', link_to: 'nope' })).err);
+check('MCP：訂單加「分店」連結', !(await tool(akey, 'add_field', { object: 'order', name: 'branch', label: '分店', type: 'link', link_to: 'branch' })).err);
+check('MCP：加規則（分店名稱不可重複）', !(await tool(akey, 'add_rule', { object: 'branch', kind: 'unique', label: '分店名稱不可重複', config: { fields: ['name'] } })).err);
+check('MCP：不認得的規則種類被擋', (await tool(akey, 'add_rule', { object: 'branch', kind: 'magic', label: 'x', config: {} })).err);
+const rbr = async () => J((await mcp(rkey, 'tools/call', { name: 'describe_schema', arguments: {} }))[1].result.content[0].text).物件.some((o) => o.代號 === 'branch');
+check('新物件預設拒絕：外送員的物件清單裡沒有「分店」', !(await rbr()));
+check('MCP：替外送員設定「分店」唯讀（資料範圍 all）', !(await tool(akey, 'set_object_permission', { role: 'rider', object: 'branch', can_read: true, scope: 'all' })).err);
+const mk = await mcp(akey, 'tools/call', { name: 'create_record', arguments: { object: 'branch', data: { name: '信義店', status: '營業中', hours: [{ weekday: '一', open: '08:00' }] } } });
+check('架構改完立刻能用：新增一筆分店資料（含子表）', !mk[1].result.isError, JSON.stringify(mk[1]).slice(0, 160));
+check('架構改完立刻能用：同名分店被規則擋下', (await mcp(akey, 'tools/call', { name: 'create_record', arguments: { object: 'branch', data: { name: '信義店', status: '營業中' } } }))[1].result.isError === true);
+check('外送員看得到新物件，但不能新增', (await rbr()) && (await mcp(rkey, 'tools/call', { name: 'create_record', arguments: { object: 'branch', data: { name: '偷建店' } } }))[1].result.isError === true);
+const da = J((await tool(akey, 'describe_access', {})).out);
+check('MCP：describe_access 列出角色與可用值', da.角色?.length >= 3 && da.欄位類型?.includes('table') && da.物件權限?.some((p) => p.物件 === 'branch'));
+check('MCP 改架構有留稽核紀錄', (await as(ADMIN, () => get('/api/access/audit')))[1].some((a) => a.action === 'mcp.create_object' && /branch/.test(a.detail)));
+
 console.log(fails ? `\n${fails} 項失敗` : '\n全部通過');
 process.exit(fails ? 1 : 0);

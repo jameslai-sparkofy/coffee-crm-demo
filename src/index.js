@@ -387,6 +387,28 @@ async function mcpTool(env, meta, who, name, args) {
   const check = (object) => {
     if (!meta.objects.some((o) => o.name === object)) throw new HttpError(404, `沒有這個物件：${object}`);
   };
+  // ---- 管理者專用：用 MCP 改架構（跟後台畫面同一組函式、同一個管理者檢查，並留稽核紀錄）----
+  const schemaTools = {
+    create_object: (a) => adminObjects(env, who.phone, who, ['objects'], 'POST', a),
+    add_field: (a) => adminFields(env, who.phone, who, ['fields'], 'POST', a),
+    add_rule: (a) => adminRules(env, who.phone, who, ['rules'], 'POST', a),
+    set_object_permission: (a) => access(env, meta, who, ['access', 'object_perms'], 'PUT', a),
+  };
+  if (schemaTools[name]) {
+    requireAdmin(who);
+    const res = await schemaTools[name](args || {});
+    await audit(env, who.phone, `mcp.${name}`, args || {});
+    return { 完成: true, 動作: name, ...(await res.json()) };
+  }
+  if (name === 'describe_access') {
+    requireAdmin(who);
+    return {
+      角色: meta.roles.map((r) => ({ 代號: r.name, 名稱: r.label, 管理者: !!r.is_admin })),
+      部門: meta.departments.map((d) => ({ 代號: d.name, 名稱: d.label, 預設角色: d.default_role })),
+      物件權限: meta.objectPerms.map((p) => ({ 角色: p.role, 物件: p.object, 讀: !!p.can_read, 新增: !!p.can_create, 修改: !!p.can_write, 刪除: !!p.can_delete, 資料範圍: p.scope })),
+      欄位類型: FIELD_TYPES, 規則種類: RULE_KINDS, 資料範圍: SCOPES,
+    };
+  }
   if (name === 'describe_schema') {
     return {
       你的角色: who.roleLabel, 角色來源: who.roleSource,

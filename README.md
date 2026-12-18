@@ -37,7 +37,8 @@
 2. 照畫面上的指令貼進 Claude Code，例如：
    `claude mcp add --transport http coffee-crm https://你的網址/mcp --header "Authorization: Bearer ck_..."`
 3. 對 Claude 說：「先看這個 CRM 有哪些物件，再幫我開一張王小明的外送訂單」。
-   工具：`describe_schema`、`list_records`、`get_record`、`search_knowledge`、`create_record`、`update_record`（沒有刪除）。
+   一般工具：`describe_schema`、`list_records`、`get_record`、`search_knowledge`、`create_record`、`update_record`（沒有刪除）。
+   **管理者金鑰另外能改架構**：`create_object`、`add_field`、`add_rule`、`set_object_permission`、`describe_access`（跟後台同一組函式、同一個管理者檢查，並留稽核紀錄；非管理者呼叫一律被拒絕）。完整課堂流程見 [docs/classroom.md](docs/classroom.md)。
 
 ## 本機執行（不需要 Cloudflare 帳號）
 
